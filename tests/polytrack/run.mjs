@@ -218,16 +218,16 @@ const scenarios = [
       return { info, fails: mean > 8 || bad > cells.length * 0.05 ? [`in-game colours differ from the editor preview (${info})`] : [] };
     },
   })),
-  ...[['auto', false, 48], ['Desert', true, 48], ['auto', false, 400]].map(([envChoice, dither, res]) => ({
+  ...[['auto', false, 48], ['Desert', true, 48], ['auto', false, 'max']].map(([envChoice, dither, res]) => ({
     // Pixel art for the game's MAP PREVIEW (the picture on a track's page). The editor's prediction is
     // compared pixel-for-pixel with the preview the game itself draws for the generated track.
-    name: `pixel art, map preview (${envChoice} environment${dither ? ', dithered' : ''}${res !== 48 ? `, ${res} px` : ''})`, noDrive: true, skipReach: true, noStart: true,
+    name: `pixel art, map preview (${envChoice} environment${dither ? ', dithered' : ''}${res === 'max' ? ', largest size' : ''})`, noDrive: true, skipReach: true, noStart: true,
     async build(tool) {
       await tool.evaluate(() => switchMode('pixel'));
       const png = path.join(OUT, 'pixel-input.png');
       fs.writeFileSync(png, Buffer.from((await tool.evaluate(drawTestPicture)).split(',')[1], 'base64'));
       await (await tool.$('#imgUpload')).uploadFile(png);
-      await setFields(tool, { pixelTarget: 'preview', resValue: res, pixelEnv: envChoice, pixelDither: dither, pixelOptimizeSec: 2 });
+      await setFields(tool, { pixelTarget: 'preview', resValue: res === 'max' ? 5000 : res, pixelEnv: envChoice, pixelDither: dither, pixelOptimizeSec: 2 });
       await tool.evaluate(() => { state.pixels = null; processUpload(); });   // (re)process with the fields set above
       await tool.waitForFunction(() => state.pixels && state.pixels.planInfo && !state.pixels.optimizing, { timeout: 180000 });
       this.px = await tool.evaluate(() => ({ w: state.pixels.w, h: state.pixels.h, env: state.pixels.env, parts: state.pixels.planInfo.size, lb: state.pixels.planInfo.lb, proven: state.pixels.planInfo.proven,

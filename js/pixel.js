@@ -164,6 +164,7 @@ function processUpload() {
   img.onload = () => {
     URL.revokeObjectURL(url);
     state.pixelImage = img;
+    showTargetOptions();   // the map-preview size limit depends on the image's shape
     resampleImage();
     toast(`${state.pixels.w} × ${state.pixels.h} blocks, ${state.pixels.used.length} colours`);
   };
@@ -400,9 +401,30 @@ function fitPixelPreview() {
  * to 1024 × 1024 pixels (larger tracks get clipped); one block per pixel in the game gets heavy
  * long before that.
  */
-const PIXEL_MAX_RES = { preview: 1024, game: 256, upright: 256, uprightRows: 128 };
+const PIXEL_MAX_RES = { game: 256, upright: 256, uprightRows: 128 };
 const uprightRows = () => $('pixelTarget').value === 'upright' && $('uprightStyle').value === 'rows';
-const pixelMaxRes = () => PIXEL_MAX_RES[uprightRows() ? 'uprightRows' : $('pixelTarget').value] || 256;
+const pixelMaxRes = () => $('pixelTarget').value === 'preview' ? previewMaxRes()
+  : PIXEL_MAX_RES[uprightRows() ? 'uprightRows' : $('pixelTarget').value] || 256;
+
+/**
+ * The game shows a track's map preview on its track page in a box of at most 310 × 210 points
+ * (measured: that size on any window from 1440 × 900 up, smaller on small windows), scaled down with
+ * pixelated (nearest-neighbour) scaling. A bigger picture would just lose rows and columns there -
+ * the editor's preview would promise detail the game throws away. So the size stops where the
+ * picture still fits that box one pixel per screen pixel: 310 × 210 times this screen's pixel density
+ * (2 on most laptops and phones), for this image's shape.
+ */
+const GAME_THUMB_BOX = { w: 310, h: 210 };
+function previewMaxRes() {
+  const dpr = clamp(window.devicePixelRatio || 1, 1, 3);
+  const bw = Math.floor(GAME_THUMB_BOX.w * dpr), bh = Math.floor(GAME_THUMB_BOX.h * dpr);
+  const img = state.pixelImage;
+  if (!$('preserveAspect').checked) return bh;   // square picture
+  if (!img) return bw;
+  // longest side = res; the other side scales with the image
+  return img.width >= img.height ? Math.min(bw, Math.floor(bh * img.width / img.height))
+    : Math.min(bh, Math.floor(bw * img.height / img.width));
+}
 
 /** Show the options of the chosen target and apply its size limit; true if the size had to shrink. */
 function showTargetOptions() {
@@ -411,6 +433,10 @@ function showTargetOptions() {
   for (const el of document.querySelectorAll('.only-upright')) el.hidden = target !== 'upright';
   for (const el of document.querySelectorAll('.not-upright')) el.hidden = target === 'upright';
   $('resRange').max = max; $('resValue').max = max;
+  if (target === 'preview') {
+    const dpr = clamp(window.devicePixelRatio || 1, 1, 3);
+    $('resHint').textContent = `Blocks along the longest side - one block per pixel. Up to ${max} for this image: the game shows map previews at most ${GAME_THUMB_BOX.w} × ${GAME_THUMB_BOX.h} points${dpr > 1 ? ` (${Math.floor(GAME_THUMB_BOX.w * dpr)} × ${Math.floor(GAME_THUMB_BOX.h * dpr)} pixels on this screen)` : ''}, so more would only be thrown away.`;
+  } else $('resHint').textContent = 'Blocks along the longest side - one block per pixel.';
   if (+$('resValue').value > max) { $('resValue').value = $('resRange').value = max; return true; }
   return false;
 }
@@ -551,8 +577,11 @@ function initPixel() {
   let resTimer;
   const resChanged = () => { clearTimeout(resTimer); resTimer = setTimeout(resampleImage, 120); };
   $('resRange').addEventListener('input', () => { $('resValue').value = $('resRange').value; resChanged(); });
-  $('resValue').addEventListener('change', () => { $('resRange').value = $('resValue').value; resChanged(); });
-  $('preserveAspect').addEventListener('change', resampleImage);
+  $('resValue').addEventListener('change', () => {
+    $('resValue').value = clamp(int('resValue', 64), 4, pixelMaxRes());
+    $('resRange').value = $('resValue').value; resChanged();
+  });
+  $('preserveAspect').addEventListener('change', () => { showTargetOptions(); resampleImage(); });
   bindRangeOutput('pixelOptimizeSec', v => v + ' s');
   // more time: carry on from the current plan rather than starting over
   $('pixelOptimizeSec').addEventListener('change', continuePlan);

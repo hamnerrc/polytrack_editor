@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-04T06:49:11Z",
+ "updated": "2026-12-04T06:59:14Z",
  "eta": "2026-12-04T07:31:10Z",
  "state": "working",
  "message": "Just shipped: in-game pixel art goes up to 2048 blocks per side. The map-preview slider no longer stops; past the size the game's track page can show, it warns you instead. Coming next: upright 'painting' pixel art. It stands in front of the car at spawn, with the sun aimed at the angle that suits the image, in square pixels or 4\u00d7 finer rows."

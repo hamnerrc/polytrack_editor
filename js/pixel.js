@@ -165,14 +165,14 @@ function requantize() {
   renderPixelLegend();
 }
 
-/** Map-preview rank per pixel (0 empty, 1 base, 2 checkpoint, 3 start, 4 finish), spread out by the spacing. */
+/** Map-preview rank per pixel (0 empty, 1 base, 2 checkpoint, 3 start, 4 finish). */
 const PREVIEW_ID_RANK = { [BLOCK.ROAD]: 1, [BLOCK.CHECKPOINT]: 2, [BLOCK.START]: 3, [BLOCK.FINISH]: 4 };
-function previewRanks(spacing) {
+function previewRanks() {
   const { w, h, cells, palette } = state.pixels;
-  const W = (w - 1) * spacing + 1, H = (h - 1) * spacing + 1, rank = new Uint8Array(W * H);
+  const W = w, H = h, rank = new Uint8Array(W * H);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const c = cells[y * w + x];
-    if (c >= 0 && palette[c].id !== null) rank[y * spacing * W + x * spacing] = PREVIEW_ID_RANK[palette[c].id];
+    if (c >= 0 && palette[c].id !== null) rank[y * W + x] = PREVIEW_ID_RANK[palette[c].id];
   }
   return { W, H, rank };
 }
@@ -184,11 +184,11 @@ function previewRanks(spacing) {
  * updating the block count as it improves.
  */
 function planPreview() {
-  const px = state.pixels, spacing = int('pixelSpacing', 1, 1, 10);
+  const px = state.pixels;
   const t0 = performance.now();
-  const { W, H, rank } = previewRanks(spacing);
+  const { W, H, rank } = previewRanks();
   const planner = previewPlanner(W, H, rank);
-  Object.assign(px, { planner, planSpacing: spacing, planPixels: rank.reduce((n, r) => n + (r > 0), 0) });
+  Object.assign(px, { planner, planPixels: rank.reduce((n, r) => n + (r > 0), 0) });
   dbg(`Preview plan: greedy ${planner.size()} parts for ${px.planPixels} pixels (${Math.round(performance.now() - t0)} ms)`);
   optimizePlan();
 }
@@ -293,11 +293,9 @@ function renderPixelLegend() {
  */
 function buildPixelLines() {
   if (!state.pixels) return [];
-  const spacing = int('pixelSpacing', 1, 1, 10) * CS;
   const ox = int('offsetX'), oy = int('offsetY'), oz = int('offsetZ');
   const { w, h, cells, palette, target } = state.pixels;
   if (target === 'preview') {
-    if (state.pixels.planSpacing !== spacing / CS) planPreview();
     // the best plan found so far; whole-block offsets keep the parts aligned with the 4 × 4-unit pixel grid
     return previewPartsToLines(state.pixels.planner.plan(), Math.round(ox / CS) * CS, oy, Math.round(oz / CS) * CS);
   }
@@ -306,7 +304,7 @@ function buildPixelLines() {
     const c = cells[py * w + px];
     if (c < 0 || palette[c].id === null) continue;   // transparent / ground-coloured: leave empty
     if (!groups.has(c)) groups.set(c, { id: palette[c].id, color: palette[c].color, rot: 0, points: [] });
-    groups.get(c).points.push({ x: ox + px * spacing, y: oy, z: oz + py * spacing });
+    groups.get(c).points.push({ x: ox + px * CS, y: oy, z: oz + py * CS });
   }
   const lines = [...groups.values()];
   // For driving, the game needs a start block: park one just outside the picture's top-left corner.
@@ -333,11 +331,6 @@ async function generatePixel() {
 
 function initPixel() {
   for (const id of ['pixelTarget', 'pixelEnv', 'pixelUseGround', 'pixelDither']) $(id).addEventListener('change', requantize);
-  $('pixelSpacing').addEventListener('change', () => {
-    if (state.pixels?.target !== 'preview') return;
-    planPreview();
-    refreshPixelStats();
-  });
   // more time: carry on from the current plan rather than starting over
   $('pixelOptimizeSec').addEventListener('change', () => {
     if (state.pixels?.target !== 'preview') return;

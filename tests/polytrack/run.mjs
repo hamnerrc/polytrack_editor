@@ -218,6 +218,81 @@ const scenarios = [
       return { info, fails: mean > 8 || bad > cells.length * 0.05 ? [`in-game colours differ from the editor preview (${info})`] : [] };
     },
   })),
+  ...[['square', 32], ['rows', 32], ['square', 128]].map(([style, res]) => ({
+    // An upright "painting": after import the game is started and photographed from the car's own
+    // spawn camera. The whole picture must be in view, above the car, and every pixel's on-screen
+    // colour must match the colour the editor promised (the sun is aimed at the picture).
+    // (size 128 stands ~3.5 km away, behind about 28 % of the game's fog)
+    name: `pixel art, upright painting (${style === 'rows' ? 'fine rows' : 'square pixels'}${res !== 32 ? `, size ${res}, in the fog` : ''})`, noDrive: true, skipReach: true,
+    async build(tool) {
+      await tool.evaluate(() => switchMode('pixel'));
+      const png = path.join(OUT, 'pixel-input.png');
+      fs.writeFileSync(png, Buffer.from((await tool.evaluate(drawTestPicture)).split(',')[1], 'base64'));
+      await (await tool.$('#imgUpload')).uploadFile(png);
+      await setFields(tool, { pixelTarget: 'upright', uprightStyle: style, resValue: res, pixelEnv: 'auto', pixelDither: false });
+      await tool.evaluate(() => { state.pixels = null; processUpload(); });
+      await tool.waitForFunction(() => state.pixels && state.pixels.target === 'upright', { timeout: 10000 });
+      const code = await generate(tool);
+      this.px = await tool.evaluate(() => ({ w: state.pixels.w, h: state.pixels.h, env: state.pixels.env, phi: state.pixels.phi, sun: state.pixels.sun, style: state.pixels.style, fog: state.pixels.fog,
+        cells: [...state.pixels.cells].map(c => c < 0 ? null : state.pixels.palette[c]),
+        lines: buildPixelLines().map(l => ({ id: l.id, axis: l.axis, points: l.points || Array.from({ length: l.packed.length / 3 }, (_, i) => ({ x: l.packed[3 * i], y: l.packed[3 * i + 1], z: l.packed[3 * i + 2] })) })) }));
+      return code;
+    },
+    check(a) {
+      const blocks = this.px.cells.filter(Boolean).length;
+      return a.nParts === blocks + 1 ? [] : [`expected ${blocks} blocks + 1 start, got ${a.nParts} parts`];
+    },
+    async inGame(game, a, slug) {
+      const { w, h, cells, style, lines } = this.px;
+      await game.evaluate(() => { window.__pt.scenes.clear(); window.__pt.renders.clear(); });
+      await gameClick(game, 'Play', { wait: 3500 });
+      await game.bringToFront();
+      await sleep(300);
+      const view = await game.evaluate(() => {
+        // the camera that last drew a scene to the screen (the game keeps several cameras)
+        const c = [...window.__pt.renders.values()].filter(r => !r.target).sort((a, b) => b.frame - a.frame)[0].camera;
+        c.updateMatrixWorld();
+        document.getElementById('ui').style.visibility = 'hidden';
+        return { w: innerWidth, h: innerHeight, view: [...c.matrixWorldInverse.elements], proj: [...c.projectionMatrix.elements] };
+      });
+      await sleep(400);
+      const file = path.join(OUT, `${slug}-spawn-view.png`);
+      await game.screenshot({ path: file });
+      await game.evaluate(() => { document.getElementById('ui').style.visibility = ''; });
+      const img = decodePng(fs.readFileSync(file));
+      // editor coordinates → game world: the decoded start part anchors the shift
+      const start = lines.find(l => l.id === 92).points[0];
+      const dx = a.startPart.x - start.x, dy = a.startPart.y - start.y, dz = a.startPart.z - start.z;
+      const mul = (m, v) => [0, 1, 2, 3].map(i => m[i] * v[0] + m[4 + i] * v[1] + m[8 + i] * v[2] + m[12 + i] * v[3]);
+      const toScreen = (x, y, z) => { const c = mul(view.proj, mul(view.view, [(x + dx) * UNIT_M, (y + dy) * UNIT_M, (z + dz) * UNIT_M, 1])); return [(c[0] / c[3] + 1) / 2 * view.w, (1 - c[1] / c[3]) / 2 * view.h]; };
+      // the picture's face: x from -2w to 2w, bottom = lowest pixel, z = front face
+      const pts = lines.filter(l => l.id !== 92).flatMap(l => l.points.map(p => ({ ...p, axis: l.axis })));
+      const ph = style === 'rows' ? 1 : 4;
+      const bottom = Math.min(...pts.map(p => style === 'rows' ? p.y : p.y - 2)), top = bottom + ph * h;
+      const face = Math.max(...pts.map(p => style === 'rows' ? p.z + 2 : p.axis === 4 ? p.z + 1 : p.z));
+      const corners = [[-2 * w, bottom], [2 * w, bottom], [-2 * w, top], [2 * w, top]].map(([x, y]) => toScreen(x, y, face));
+      const fails = [];
+      const xs = corners.map(c => c[0]), ys = corners.map(c => c[1]);
+      if (Math.min(...xs) < 0 || Math.max(...xs) > view.w || Math.min(...ys) < 0) fails.push(`picture not fully in view: x ${Math.round(Math.min(...xs))}..${Math.round(Math.max(...xs))}, top ${Math.round(Math.min(...ys))} (screen ${view.w}×${view.h})`);
+      if (Math.max(...ys) > view.h * 0.6) fails.push(`picture reaches down behind the car (bottom edge at ${Math.round(Math.max(...ys))} of ${view.h})`);
+      const fill = Math.max((Math.max(...xs) - Math.min(...xs)) / view.w, (Math.max(...ys) - Math.min(...ys)) / (view.h * 0.55));
+      if (fill < 0.7) fails.push(`picture is too far away (fills ${Math.round(fill * 100)}% of the space it could use)`);
+      // colours: centre of every pixel
+      let sum = 0, bad = 0, n = 0;
+      cells.forEach((c, i) => {
+        if (!c) return;
+        const x = i % w, r = h - 1 - Math.floor(i / w);
+        const [sx, sy] = toScreen(-2 * w + 4 * x + 2, bottom + ph * r + ph / 2, face);
+        const got = samplePixels(img, sx, sy, style === 'rows' ? 1 : 3).rgb;
+        const d = Math.max(...got.map((v, k) => Math.abs(v - c.rgb[k])));
+        sum += d; n++; if (d > 30) bad++;
+      });
+      const mean = sum / n;
+      const info = `${this.px.env}, sun ${this.px.phi}° off the face (byte ${this.px.sun}), fog ${Math.round(this.px.fog * 100)}%; picture spans x ${Math.round(Math.min(...xs))}..${Math.round(Math.max(...xs))}, y ${Math.round(Math.min(...ys))}..${Math.round(Math.max(...ys))} of ${view.w}×${view.h}; colour error mean ${mean.toFixed(1)}/255, ${bad}/${n} pixels off`;
+      if (mean > 10 || bad > n * 0.06) fails.push(`on-screen colours differ from the editor preview (${info})`);
+      return { info, fails };
+    },
+  })),
   ...[['auto', false, 48], ['Desert', true, 48], ['auto', false, 'max']].map(([envChoice, dither, res]) => ({
     // Pixel art for the game's MAP PREVIEW (the picture on a track's page). The editor's prediction is
     // compared pixel-for-pixel with the preview the game itself draws for the generated track.

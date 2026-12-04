@@ -53,13 +53,14 @@ function rgbToOklab([r, g, b]) {
 
 /**
  * Palette of an upright picture: [{ id, color, axis, rgb, lab }] for one environment, pixel style
- * ('square' / 'rows') and sun angle (index into UPRIGHT_SUN_PHIS). Faces that look the same are merged.
+ * ('square' / 'rows'), sun angle (index into UPRIGHT_SUN_PHIS) and fog (0-1, from the picture's
+ * distance). Faces that look the same are merged.
  */
-function uprightPalette(envName, style, phiIndex) {
+function uprightPalette(envName, style, phiIndex, fog) {
   const out = [];
   for (const e of UPRIGHT_PALETTE[envName]) {
     if (e.style !== style) continue;
-    const rgb = e.rgb[phiIndex];
+    const rgb = uprightFogged(e.rgb[phiIndex], fog);
     if (out.some(o => Math.max(...o.rgb.map((v, k) => Math.abs(v - rgb[k]))) <= 3)) continue;
     out.push({ id: e.id, color: e.color, axis: e.axis, rgb, lab: rgbToOklab(rgb) });
   }
@@ -197,8 +198,9 @@ function requantize() {
   const candidates = [];
   for (const env of choice === 'auto' ? ENVIRONMENTS : [choice]) {
     if (target === 'upright') {
+      const { fog } = uprightLayout(src.w, src.h, style);
       UPRIGHT_SUN_PHIS.forEach((phi, k) => {
-        const palette = uprightPalette(env, style, k);
+        const palette = uprightPalette(env, style, k, fog);
         candidates.push({ env, palette, phi, score: quantize(src, palette, false, sample).error });
       });
     } else {
@@ -214,6 +216,7 @@ function requantize() {
   state.pixels = {
     w: src.w, h: src.h, cells, env: best.env, palette: best.palette, target,
     style: target === 'upright' ? style : null, phi: best.phi ?? null,
+    fog: target === 'upright' ? uprightLayout(src.w, src.h, style).fog : 0,
     aspect: target === 'upright' && style === 'rows' ? 0.25 : 1,   // pixel height / width
     background: target === 'preview' ? PREVIEW_COLORS.background : target === 'upright' ? UPRIGHT_SKY : groundRgb(best.env),
     used: [...counts].sort((a, b) => b[1] - a[1]).map(([index, count]) => ({ ...best.palette[index], count })),
@@ -344,9 +347,10 @@ function refreshPixelStats() {
   setStat('B', state.pixels.used.filter(p => p.id !== null).length);
   setStat('C', state.pixels.env);
   const px = state.pixels;
-  setStat('D', px.target === 'preview' ? 'Map preview' : px.target === 'game' ? 'In game' : `Upright · sun ${px.phi}° off`);
+  setStat('D', px.target === 'preview' ? 'Map preview' : px.target === 'game' ? 'In game' : `Upright · sun ${px.phi}° · fog ${Math.round(px.fog * 100)}%`);
   $('pixCount').textContent = blocks === null ? '…' : blocks.toLocaleString();
   $('pixRatio').textContent = blocks ? (filled / blocks).toFixed(2) : '-';
+  $('pixRatio').parentElement.hidden = px.target !== 'preview';   // one block per pixel elsewhere
   $('pixOptimizing').hidden = !state.pixels.optimizing;
   // the proof: no plan can use fewer blocks than the lower bound
   const info = state.pixels.target === 'preview' ? state.pixels.planInfo : null;
@@ -435,18 +439,49 @@ function showTargetOptions() {
   // map preview: mark the useful size on the slider
   const ticks = $('resTicks');
   ticks.replaceChildren();
-  if (target === 'preview') { const o = document.createElement('option'); o.value = previewUsefulRes(); ticks.append(o); }
+  if (target === 'preview' || target === 'upright') {
+    const o = document.createElement('option');
+    o.value = target === 'preview' ? previewUsefulRes() : uprightResForFog(UPRIGHT_FOG_WARN);
+    ticks.append(o);
+  }
   const shrank = +$('resValue').value > max;
   if (shrank) $('resValue').value = $('resRange').value = max;
   updateResWarning();
   return shrank;
 }
 
-/** Warn (while the slider moves) when a map-preview picture gets bigger than the game can show. */
+/** Picture size (w × h pixel rows) the size slider gives for the loaded image. */
+function pictureSize(res) {
+  const img = state.pixelImage, keep = $('preserveAspect').checked;
+  let w = res, h = res;
+  if (img && keep) { if (img.width >= img.height) h = Math.max(1, Math.round(img.height * res / img.width)); else w = Math.max(1, Math.round(img.width * res / img.height)); }
+  return { w, h: h * (uprightRows() ? 4 : 1) };
+}
+/** Largest size (slider value) whose upright picture stays at most `fog` deep in the game's fog. */
+function uprightResForFog(fog) {
+  let lo = 4, hi = pixelMaxRes();
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; const { w, h } = pictureSize(m); if (uprightLayout(w, h, $('uprightStyle').value).fog <= fog) lo = m; else hi = m - 1; }
+  return lo;
+}
+const UPRIGHT_FOG_WARN = 1 / 3;
+
+/**
+ * Warn (while the slider moves) when a bigger picture won't help: a map preview bigger than the game
+ * can show, or an upright picture so big (so far away) that the game's fog washes it out.
+ */
 function updateResWarning() {
-  const warn = $('resWarn');
-  if ($('pixelTarget').value !== 'preview') { warn.hidden = true; return; }
-  const useful = previewUsefulRes(), res = int('resValue', 64);
+  const warn = $('resWarn'), target = $('pixelTarget').value, res = int('resValue', 64);
+  if (target === 'upright') {
+    const { w, h } = pictureSize(res), { D, fog } = uprightLayout(w, h, $('uprightStyle').value);
+    const m = Math.round(D * UNIT_METRES);
+    warn.hidden = fog <= UPRIGHT_FOG_WARN;
+    warn.textContent = fog >= 1
+      ? `Too big to see: to fit the screen this picture has to stand ${m.toLocaleString()} m away, past the game's view distance (${(UPRIGHT_FOG.far * UNIT_METRES).toLocaleString()} m) - the game won't draw it at all. Up to ${uprightResForFog(UPRIGHT_FOG_WARN)} stays clear.`
+      : `Past ${uprightResForFog(UPRIGHT_FOG_WARN)} this won't help: to fit the screen a bigger picture stands farther away (this one ${m.toLocaleString()} m), and the game's fog washes it out - ${Math.round(fog * 100)}% fog here, so colours turn pale blue. The preview shows the faded colours.`;
+    return;
+  }
+  if (target !== 'preview') { warn.hidden = true; return; }
+  const useful = previewUsefulRes();
   const dpr = clamp(window.devicePixelRatio || 1, 1, 3);
   warn.hidden = res <= useful;
   warn.textContent = `Past ${useful} this won't help: the game shows map previews at most ${GAME_THUMB_BOX.w} × ${GAME_THUMB_BOX.h} points`
@@ -466,7 +501,7 @@ function renderPixelLegend() {
     const label = document.createElement('span');
     label.textContent = p.id === null ? 'Empty (no block)'
       : `${BLOCK_LABELS[p.id]} · ID ${p.id}` + (p.color ? `, colour ${p.color}` : '')
-        + (state.pixels.target === 'upright' && state.pixels.style === 'square' ? ` · ${p.axis === 4 ? 'front' : 'back'} face` : '');
+        + (state.pixels.target === 'upright' ? (state.pixels.style === 'rows' ? ' · flat, stacked' : ' · on its side') : '');
     const count = document.createElement('span');
     count.className = 'legend-count';
     count.textContent = p.count.toLocaleString();
@@ -526,12 +561,30 @@ const UPRIGHT_FRAME = { bottom: -0.12, top: 0.62, half: 0.92 * Math.tan(35 * Mat
 const UPRIGHT_SKY = [150, 196, 236];   // stand-in for the sky behind the picture in the editor preview
 
 /**
- * Upright picture as track lines: the picture stands in a vertical plane facing +Z, the start block
- * (rotation 0, car looking -Z) sits in front of it, centred, at the distance and height that frame it.
- * Units: a square pixel is 4 × 4, a fine row 4 wide × 1 tall. Also returns the sun byte via px.sun.
+ * The game's fog (three.js, read from the game's code and checked with photos from 400 and 1000 units):
+ * the final sRGB colour is mixed with the fog colour by smoothstep(0, 2000, depth), depth in units along
+ * the view direction; 2000 units = 10 000 m is also where the camera stops drawing. So a picture 400 units
+ * away is only ~10 % fogged, 1000 units 50 %. The mix happens before the screen clips bright colours,
+ * which is why UPRIGHT_PALETTE stores fog-free colours whose channels can exceed 255.
  */
-function uprightLines(px, ox, oy, oz) {
-  const { w, h, cells, palette, style } = px;
+const UPRIGHT_FOG = { far: 2000, rgb: [155, 208, 255] };
+/** How much fog (0-1) covers something `depth` units in front of the camera. */
+function uprightFogAt(depth) {
+  const t = clamp(depth / UPRIGHT_FOG.far, 0, 1);
+  return t * t * (3 - 2 * t);
+}
+/** On-screen colour of a fog-free colour (channels may exceed 255) seen through `fog` (0-1). */
+function uprightFogged(rgb, fog) {
+  const f = Math.min(1, fog);
+  return rgb.map((v, k) => clamp(Math.round((1 - f) * v + f * UPRIGHT_FOG.rgb[k]), 0, 255));
+}
+
+/**
+ * Where an upright picture of w × h pixels (rows: h fine rows) stands: camera → front face distance
+ * D, bottom row height yb and front face zf (start block at the origin), and the fog it is seen through.
+ * Units: a square pixel is 4 × 4, a fine row 4 wide × 1 tall.
+ */
+function uprightLayout(w, h, style) {
   const ph = style === 'rows' ? 1 : 4;                   // pixel height in units
   const Wp = 4 * w, Hp = ph * h;
   const F = UPRIGHT_FRAME, C = SPAWN_CAMERA;
@@ -539,20 +592,37 @@ function uprightLines(px, ox, oy, oz) {
   const D = Math.max(12, Hp / (F.top - F.bottom), (Wp / 2) / F.half);
   // centre the picture in the band (screen tangent), corrected for the camera looking slightly down
   const centreUp = D * ((F.top + F.bottom) / 2 - C.pitchTan);
-  const camY = C.up, camZ = C.back;
-  const yb = Math.round(camY + centreUp - Hp / 2);         // picture bottom
-  const zf = Math.round(camZ - D);                         // picture front face
+  const zf = Math.round(C.back - D);
+  const depth = C.back - zf;
+  return { D: depth, yb: Math.round(C.up + centreUp - Hp / 2), zf, fog: depth >= UPRIGHT_FOG.far ? 1 : uprightFogAt(depth) };
+}
+
+/**
+ * Upright picture as track lines: the picture stands in a vertical plane facing +Z, the start block
+ * (rotation 0, car looking -Z) sits in front of it, centred, at the distance and height that frame it.
+ * The picture's bottom edge is below the camera, so for all but tiny pictures the start is raised
+ * (a floating start platform) until the picture's bottom row is on or above the ground: the game
+ * rejects a track with any block below ground.
+ * Also returns the sun byte via px.sun.
+ */
+function uprightLines(px, ox, oy, oz) {
+  const { w, h, cells, palette, style } = px;
+  const { yb, zf } = uprightLayout(w, h, style);
+  oy += Math.max(0, -(oy + yb));                           // bottom edge (cells from yb up) not below ground
+  // one line per colour, positions packed [x, y, z, ...] (pictures go up to 2048 blocks per side)
+  const counts = new Uint32Array(palette.length);
+  for (const c of cells) if (c >= 0 && palette[c].id !== null) counts[c]++;
   const groups = new Map();
+  palette.forEach((p, c) => {
+    if (counts[c]) groups.set(c, { id: p.id, color: p.color, rot: 0, axis: style === 'rows' ? 0 : p.axis, packed: new Int32Array(counts[c] * 3), n: 0, unique: true });
+  });
   for (let py = 0; py < h; py++) for (let x = 0; x < w; x++) {
     const c = cells[py * w + x];
     if (c < 0 || palette[c].id === null) continue;        // transparent: the sky shows through
-    const p = palette[c], r = h - 1 - py;                  // rows count from the bottom
-    if (!groups.has(c)) groups.set(c, { id: p.id, color: p.color, rot: 0, axis: style === 'rows' ? 0 : p.axis, points: [] });
-    const bx = -2 * w + 4 * x + 2;
-    const point = style === 'rows'
-      ? { x: bx, y: yb + r, z: zf - 2 }                    // flat block: cells z-2..z+1, front face at z+2
-      : { x: bx, y: yb + 4 * r + 2, z: p.axis === 4 ? zf - 1 : zf };   // tipped: one unit thick
-    groups.get(c).points.push({ x: point.x + ox, y: point.y + oy, z: point.z + oz });
+    const p = palette[c], r = h - 1 - py, l = groups.get(c), i = l.n++ * 3;   // rows count from the bottom
+    l.packed[i] = ox - 2 * w + 4 * x + 2;
+    if (style === 'rows') { l.packed[i + 1] = oy + yb + r; l.packed[i + 2] = oz + zf - 2; }   // flat block: cells z-2..z+1, front face at z+2
+    else { l.packed[i + 1] = oy + yb + 4 * r + 2; l.packed[i + 2] = oz + (p.axis === 4 ? zf - 1 : zf); }   // tipped: one unit thick
   }
   const lines = [...groups.values()];
   if (lines.length) lines.push({ id: BLOCK.START, rot: 0, points: [{ x: ox, y: oy, z: oz }] });

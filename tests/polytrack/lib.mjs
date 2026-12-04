@@ -129,6 +129,13 @@ export async function openGame(browser) {
     G.scenes = new Set();
     const orig = O3D.prototype.updateMatrixWorld;
     O3D.prototype.updateMatrixWorld = function (f) { if (this.isScene) G.scenes.add(this); return orig.call(this, f); };
+    // ...and which camera draws each of them (the game has several cameras): scene → { camera, target }
+    G.renders = new Map();
+    const origBR = O3D.prototype.onBeforeRender;
+    O3D.prototype.onBeforeRender = function (renderer, scene, camera, target) {
+      if (this.isScene) G.renders.set(this, { camera, target: target || null, frame: (G.frame = (G.frame || 0) + 1) });
+      return origBR.apply(this, arguments);
+    };
     return true;
   });
   if (ok !== true) throw new Error(ok);

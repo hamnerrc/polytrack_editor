@@ -395,27 +395,26 @@ function fitPixelPreview() {
   cvs.style.height = Math.floor(h * scale) + 'px';
 }
 
-/** Options that only apply to one target (e.g. the block-saving search for the map preview). */
 /**
- * Largest picture per target, in blocks along the longest side. The game draws map previews 1:1 up
- * to 1024 × 1024 pixels (larger tracks get clipped); one block per pixel in the game gets heavy
- * long before that.
+ * Largest picture per target, in blocks along the longest side. In the game there is no
+ * simplification - every block is there to see - so in-game pictures go up to 2048 (fine rows: 512
+ * squares wide, i.e. up to 2048 rows). The map preview is limited by what the game can show (below).
  */
-const PIXEL_MAX_RES = { game: 256, upright: 256, uprightRows: 128 };
+const PIXEL_MAX_RES = { preview: 1024, game: 2048, upright: 2048, uprightRows: 512 };
 const uprightRows = () => $('pixelTarget').value === 'upright' && $('uprightStyle').value === 'rows';
-const pixelMaxRes = () => $('pixelTarget').value === 'preview' ? previewMaxRes()
-  : PIXEL_MAX_RES[uprightRows() ? 'uprightRows' : $('pixelTarget').value] || 256;
+const pixelMaxRes = () => PIXEL_MAX_RES[uprightRows() ? 'uprightRows' : $('pixelTarget').value] || 256;
 
 /**
  * The game shows a track's map preview on its track page in a box of at most 310 × 210 points
  * (measured: that size on any window from 1440 × 900 up, smaller on small windows), scaled down with
- * pixelated (nearest-neighbour) scaling. A bigger picture would just lose rows and columns there -
- * the editor's preview would promise detail the game throws away. So the size stops where the
- * picture still fits that box one pixel per screen pixel: 310 × 210 times this screen's pixel density
- * (2 on most laptops and phones), for this image's shape.
+ * pixelated (nearest-neighbour) scaling. A bigger picture just loses rows and columns there - the
+ * editor's preview would promise detail the game throws away. The useful size is where the picture
+ * still fits that box one pixel per screen pixel: 310 × 210 times this screen's pixel density (2 on
+ * most laptops and phones), for this image's shape. Going past it is allowed, with a warning.
+ * (1024 is the game's own limit: it crops larger previews.)
  */
 const GAME_THUMB_BOX = { w: 310, h: 210 };
-function previewMaxRes() {
+function previewUsefulRes() {
   const dpr = clamp(window.devicePixelRatio || 1, 1, 3);
   const bw = Math.floor(GAME_THUMB_BOX.w * dpr), bh = Math.floor(GAME_THUMB_BOX.h * dpr);
   const img = state.pixelImage;
@@ -433,12 +432,26 @@ function showTargetOptions() {
   for (const el of document.querySelectorAll('.only-upright')) el.hidden = target !== 'upright';
   for (const el of document.querySelectorAll('.not-upright')) el.hidden = target === 'upright';
   $('resRange').max = max; $('resValue').max = max;
-  if (target === 'preview') {
-    const dpr = clamp(window.devicePixelRatio || 1, 1, 3);
-    $('resHint').textContent = `Blocks along the longest side - one block per pixel. Up to ${max} for this image: the game shows map previews at most ${GAME_THUMB_BOX.w} × ${GAME_THUMB_BOX.h} points${dpr > 1 ? ` (${Math.floor(GAME_THUMB_BOX.w * dpr)} × ${Math.floor(GAME_THUMB_BOX.h * dpr)} pixels on this screen)` : ''}, so more would only be thrown away.`;
-  } else $('resHint').textContent = 'Blocks along the longest side - one block per pixel.';
-  if (+$('resValue').value > max) { $('resValue').value = $('resRange').value = max; return true; }
-  return false;
+  // map preview: mark the useful size on the slider
+  const ticks = $('resTicks');
+  ticks.replaceChildren();
+  if (target === 'preview') { const o = document.createElement('option'); o.value = previewUsefulRes(); ticks.append(o); }
+  const shrank = +$('resValue').value > max;
+  if (shrank) $('resValue').value = $('resRange').value = max;
+  updateResWarning();
+  return shrank;
+}
+
+/** Warn (while the slider moves) when a map-preview picture gets bigger than the game can show. */
+function updateResWarning() {
+  const warn = $('resWarn');
+  if ($('pixelTarget').value !== 'preview') { warn.hidden = true; return; }
+  const useful = previewUsefulRes(), res = int('resValue', 64);
+  const dpr = clamp(window.devicePixelRatio || 1, 1, 3);
+  warn.hidden = res <= useful;
+  warn.textContent = `Past ${useful} this won't help: the game shows map previews at most ${GAME_THUMB_BOX.w} × ${GAME_THUMB_BOX.h} points`
+    + (dpr > 1 ? ` (${Math.floor(GAME_THUMB_BOX.w * dpr)} × ${Math.floor(GAME_THUMB_BOX.h * dpr)} pixels on this screen)` : '')
+    + `, so it shrinks bigger pictures and rows and columns of pixels disappear. It will look worse than this preview, and uses more blocks.`;
 }
 
 function renderPixelLegend() {
@@ -476,14 +489,21 @@ function buildPixelLines() {
     // the best plan found so far; whole-block offsets keep the parts aligned with the 4 × 4-unit pixel grid
     return previewPartsToLines(previewPlan(), Math.round(ox / CS) * CS, oy, Math.round(oz / CS) * CS);
   }
-  const groups = new Map();
+  // one line per colour, positions packed [x, y, z, ...] (pictures go up to 2048 × 2048 blocks)
+  const counts = new Uint32Array(palette.length);
+  for (const c of cells) if (c >= 0 && palette[c].id !== null) counts[c]++;
+  const lines = [], byColour = [];
+  palette.forEach((p, c) => {
+    if (!counts[c]) return;
+    byColour[c] = { id: p.id, color: p.color, rot: 0, packed: new Int32Array(counts[c] * 3), n: 0, unique: true };
+    lines.push(byColour[c]);
+  });
   for (let py = 0; py < h; py++) for (let px = 0; px < w; px++) {
     const c = cells[py * w + px];
     if (c < 0 || palette[c].id === null) continue;   // transparent / ground-coloured: leave empty
-    if (!groups.has(c)) groups.set(c, { id: palette[c].id, color: palette[c].color, rot: 0, points: [] });
-    groups.get(c).points.push({ x: ox + px * CS, y: oy, z: oz + py * CS });
+    const l = byColour[c], i = l.n++ * 3;
+    l.packed[i] = ox + px * CS; l.packed[i + 1] = oy; l.packed[i + 2] = oz + py * CS;
   }
-  const lines = [...groups.values()];
   // For driving, the game needs a start block: park one just outside the picture's top-left corner.
   if (lines.length) lines.push({ id: BLOCK.START, rot: 0, points: [{ x: ox - 2 * CS, y: oy, z: oz - 2 * CS }] });
   return lines;
@@ -576,10 +596,10 @@ function initPixel() {
   // size: slider and number box stay in step; re-sample shortly after the last change
   let resTimer;
   const resChanged = () => { clearTimeout(resTimer); resTimer = setTimeout(resampleImage, 120); };
-  $('resRange').addEventListener('input', () => { $('resValue').value = $('resRange').value; resChanged(); });
+  $('resRange').addEventListener('input', () => { $('resValue').value = $('resRange').value; updateResWarning(); resChanged(); });
   $('resValue').addEventListener('change', () => {
     $('resValue').value = clamp(int('resValue', 64), 4, pixelMaxRes());
-    $('resRange').value = $('resValue').value; resChanged();
+    $('resRange').value = $('resValue').value; updateResWarning(); resChanged();
   });
   $('preserveAspect').addEventListener('change', () => { showTargetOptions(); resampleImage(); });
   bindRangeOutput('pixelOptimizeSec', v => v + ' s');

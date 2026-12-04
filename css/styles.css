@@ -217,6 +217,8 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 
 .hint { margin: .45rem 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
 .hint:empty { display: none; }
+.warn-hint { padding: .5rem .65rem; border: 1px solid var(--accent-line); border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--text); }
+.warn-hint::before { content: "⚠ "; color: var(--accent); font-weight: 700; }
 .sec > .hint:first-of-type { margin-top: -.3rem; margin-bottom: .75rem; }
 
 .field { display: block; margin: 0 0 .7rem; }

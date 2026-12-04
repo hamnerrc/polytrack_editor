@@ -198,9 +198,9 @@ function requantize() {
   const candidates = [];
   for (const env of choice === 'auto' ? ENVIRONMENTS : [choice]) {
     if (target === 'upright') {
-      const { fog } = uprightLayout(src.w, src.h, style);
+      const { seenFog } = uprightLayout(src.w, src.h, style);
       UPRIGHT_SUN_PHIS.forEach((phi, k) => {
-        const palette = uprightPalette(env, style, k, fog);
+        const palette = uprightPalette(env, style, k, seenFog);
         candidates.push({ env, palette, phi, score: quantize(src, palette, false, sample).error });
       });
     } else {
@@ -216,7 +216,7 @@ function requantize() {
   state.pixels = {
     w: src.w, h: src.h, cells, env: best.env, palette: best.palette, target,
     style: target === 'upright' ? style : null, phi: best.phi ?? null,
-    fog: target === 'upright' ? uprightLayout(src.w, src.h, style).fog : 0,
+    ...(target === 'upright' ? (({ fog, seenFog, fogOff, tooFar }) => ({ fog, seenFog, fogOff, tooFar }))(uprightLayout(src.w, src.h, style)) : { fog: 0, seenFog: 0 }),
     aspect: target === 'upright' && style === 'rows' ? 0.25 : 1,   // pixel height / width
     background: target === 'preview' ? PREVIEW_COLORS.background : target === 'upright' ? UPRIGHT_SKY : groundRgb(best.env),
     used: [...counts].sort((a, b) => b[1] - a[1]).map(([index, count]) => ({ ...best.palette[index], count })),
@@ -347,7 +347,7 @@ function refreshPixelStats() {
   setStat('B', state.pixels.used.filter(p => p.id !== null).length);
   setStat('C', state.pixels.env);
   const px = state.pixels;
-  setStat('D', px.target === 'preview' ? 'Map preview' : px.target === 'game' ? 'In game' : `Upright · sun ${px.phi}° · fog ${Math.round(px.fog * 100)}%`);
+  setStat('D', px.target === 'preview' ? 'Map preview' : px.target === 'game' ? 'In game' : `Upright · sun ${px.phi}° · ` + (px.fogOff ? 'fog off' : `fog ${Math.round(px.fog * 100)}%`));
   $('pixCount').textContent = blocks === null ? '…' : blocks.toLocaleString();
   $('pixRatio').textContent = blocks ? (filled / blocks).toFixed(2) : '-';
   $('pixRatio').parentElement.hidden = px.target !== 'preview';   // one block per pixel elsewhere
@@ -436,14 +436,14 @@ function showTargetOptions() {
   for (const el of document.querySelectorAll('.only-upright')) el.hidden = target !== 'upright';
   for (const el of document.querySelectorAll('.not-upright')) el.hidden = target === 'upright';
   $('resRange').max = max; $('resValue').max = max;
-  // map preview: mark the useful size on the slider
+  // mark the sizes where a warning starts on the slider (map preview: what the game can show;
+  // upright: where fog has to be turned off, and the game's view distance)
   const ticks = $('resTicks');
-  ticks.replaceChildren();
-  if (target === 'preview' || target === 'upright') {
+  ticks.replaceChildren(...(target === 'preview' ? [previewUsefulRes()] : target === 'upright' ? uprightLimits() : []).map(v => {
     const o = document.createElement('option');
-    o.value = target === 'preview' ? previewUsefulRes() : uprightResForFog(UPRIGHT_FOG_WARN);
-    ticks.append(o);
-  }
+    o.value = v;
+    return o;
+  }));
   const shrank = +$('resValue').value > max;
   if (shrank) $('resValue').value = $('resRange').value = max;
   updateResWarning();
@@ -457,13 +457,14 @@ function pictureSize(res) {
   if (img && keep) { if (img.width >= img.height) h = Math.max(1, Math.round(img.height * res / img.width)); else w = Math.max(1, Math.round(img.width * res / img.height)); }
   return { w, h: h * (uprightRows() ? 4 : 1) };
 }
-/** Largest size (slider value) whose upright picture stays at most `fog` deep in the game's fog. */
-function uprightResForFog(fog) {
+/** Largest size (slider value) whose upright picture's layout passes `ok`. */
+function uprightResFor(ok) {
   let lo = 4, hi = pixelMaxRes();
-  while (lo < hi) { const m = (lo + hi + 1) >> 1; const { w, h } = pictureSize(m); if (uprightLayout(w, h, $('uprightStyle').value).fog <= fog) lo = m; else hi = m - 1; }
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; const { w, h } = pictureSize(m); if (ok(uprightLayout(w, h, $('uprightStyle').value))) lo = m; else hi = m - 1; }
   return lo;
 }
-const UPRIGHT_FOG_WARN = 1 / 3;
+/** [largest size that stays clear with fog on, largest size the game draws at all (fog off)]. */
+const uprightLimits = () => [uprightResFor(l => !l.fogOff), uprightResFor(l => !l.tooFar)];
 
 /**
  * Warn (while the slider moves) when a bigger picture won't help: a map preview bigger than the game
@@ -472,12 +473,12 @@ const UPRIGHT_FOG_WARN = 1 / 3;
 function updateResWarning() {
   const warn = $('resWarn'), target = $('pixelTarget').value, res = int('resValue', 64);
   if (target === 'upright') {
-    const { w, h } = pictureSize(res), { D, fog } = uprightLayout(w, h, $('uprightStyle').value);
-    const m = Math.round(D * UNIT_METRES);
-    warn.hidden = fog <= UPRIGHT_FOG_WARN;
-    warn.textContent = fog >= 1
-      ? `Too big to see: to fit the screen this picture has to stand ${m.toLocaleString()} m away, past the game's view distance (${(UPRIGHT_FOG.far * UNIT_METRES).toLocaleString()} m) - the game won't draw it at all. Up to ${uprightResForFog(UPRIGHT_FOG_WARN)} stays clear.`
-      : `Past ${uprightResForFog(UPRIGHT_FOG_WARN)} this won't help: to fit the screen a bigger picture stands farther away (this one ${m.toLocaleString()} m), and the game's fog washes it out - ${Math.round(fog * 100)}% fog here, so colours turn pale blue. The preview shows the faded colours.`;
+    const { w, h } = pictureSize(res), { D, fog, fogOff, tooFar } = uprightLayout(w, h, $('uprightStyle').value);
+    const m = Math.round(D * UNIT_METRES).toLocaleString(), [clear, drawn] = uprightLimits();
+    warn.hidden = !fogOff;
+    warn.textContent = tooFar
+      ? `Too big to see: to fit the screen this picture has to stand ${m} m away, past the game's view distance (${(UPRIGHT_FOG.far * UNIT_METRES).toLocaleString()} m) - the game won't draw it at all, even with fog off. Up to ${drawn} works with fog off, up to ${clear} with fog on.`
+      : `Past ${clear}, players have to turn fog off: to fit the screen a bigger picture stands farther away (this one ${m} m), and with fog on it would be ${Math.round(fog * 100)}% fogged (pale blue). Colours are matched for fog off (in PolyTrack: Settings → Fog → Off), which works up to ${drawn}.`;
     return;
   }
   if (target !== 'preview') { warn.hidden = true; return; }
@@ -568,6 +569,11 @@ const UPRIGHT_SKY = [150, 196, 236];   // stand-in for the sky behind the pictur
  * which is why UPRIGHT_PALETTE stores fog-free colours whose channels can exceed 255.
  */
 const UPRIGHT_FOG = { far: 2000, rgb: [155, 208, 255] };
+// Players can turn fog off (Settings → Fog); the camera still draws nothing past 2000 units. The
+// camera looks 2° down, so the bottom of a picture is a little deeper than its centre: keep 1 % spare.
+const UPRIGHT_VIEW_DEPTH = 0.99 * UPRIGHT_FOG.far;
+// With more fog than this a picture is washed out: bigger pictures are made for fog off (with a warning)
+const UPRIGHT_FOG_WARN = 1 / 3;
 /** How much fog (0-1) covers something `depth` units in front of the camera. */
 function uprightFogAt(depth) {
   const t = clamp(depth / UPRIGHT_FOG.far, 0, 1);
@@ -593,8 +599,14 @@ function uprightLayout(w, h, style) {
   // centre the picture in the band (screen tangent), corrected for the camera looking slightly down
   const centreUp = D * ((F.top + F.bottom) / 2 - C.pitchTan);
   const zf = Math.round(C.back - D);
-  const depth = C.back - zf;
-  return { D: depth, yb: Math.round(C.up + centreUp - Hp / 2), zf, fog: depth >= UPRIGHT_FOG.far ? 1 : uprightFogAt(depth) };
+  const depth = C.back - zf, fog = uprightFogAt(depth), fogOff = fog > UPRIGHT_FOG_WARN;
+  return {
+    D: depth, yb: Math.round(C.up + centreUp - Hp / 2), zf,
+    fog,                                   // how much fog covers it with the game's fog on (the default)
+    fogOff,                                // too much: made for players who turn fog off
+    seenFog: fogOff ? 0 : fog,             // the fog its colours are matched for
+    tooFar: depth >= UPRIGHT_VIEW_DEPTH,   // past the camera's far plane: not drawn at all
+  };
 }
 
 /**

@@ -102,9 +102,17 @@ export function kml(pointsM) {
 }
 
 // ── Real game ──────────────────────────────────────────────────────────────
-/** Open the real, unmodified game. Internals are reached through its public webpack chunk global. */
-export async function openGame(browser) {
+/**
+ * Open the real, unmodified game. Internals are reached through its public webpack chunk global.
+ * settings: the player's settings, e.g. { FogEnabled: 'false' } (stored the way the game stores
+ * them; anything left out keeps the game's default).
+ */
+export async function openGame(browser, { settings } = {}) {
   const page = await browser.newPage();
+  await page.evaluateOnNewDocument(s => {
+    if (s) localStorage.setItem('polytrack_v5_prod_settings', JSON.stringify(Object.entries(s)));
+    else localStorage.removeItem('polytrack_v5_prod_settings');
+  }, settings || null);
   page.on('pageerror', e => console.log('  [game pageerror]', e.message));
   await page.goto(GAME_URL, { waitUntil: 'networkidle2', timeout: 120000 });
   const ok = await page.evaluate(() => {
@@ -139,6 +147,10 @@ export async function openGame(browser) {
     return true;
   });
   if (ok !== true) throw new Error(ok);
+  // a fresh page still loads its assets after the network goes quiet (and only while it is the
+  // visible tab: background tabs get no animation frames): wait for the main menu
+  await page.bringToFront();
+  await page.waitForFunction(() => [...document.querySelectorAll('#ui button')].some(b => b.offsetParent && /^(Import|Play)$/.test(b.innerText.trim())), { timeout: 60000 }).catch(() => {});
   return page;
 }
 
@@ -395,7 +407,8 @@ export function decodePng(buf) {   // minimal 8-bit RGB/RGBA PNG decoder (screen
 }
 export function samplePixels(img, x, y, r) {   // median colour (ignores thin seams between blocks) + spread
   const ch = [[], [], []];
-  for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) img.at(Math.round(x) + i, Math.round(y) + j).forEach((v, k) => ch[k].push(v));
+  // (x, y) in continuous screen coordinates: pixel i covers [i, i + 1)
+  for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) img.at(Math.floor(x) + i, Math.floor(y) + j).forEach((v, k) => ch[k].push(v));
   for (const c of ch) c.sort((a, b) => a - b);
   const n = ch[0].length;
   return { rgb: ch.map(c => c[n >> 1]), spread: Math.max(...ch.map(c => c[Math.floor(n * 0.9)] - c[Math.floor(n * 0.1)])) };

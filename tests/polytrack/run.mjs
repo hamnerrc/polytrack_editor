@@ -218,12 +218,14 @@ const scenarios = [
       return { info, fails: mean > 8 || bad > cells.length * 0.05 ? [`in-game colours differ from the editor preview (${info})`] : [] };
     },
   })),
-  ...[['square', 32], ['rows', 32], ['square', 128]].map(([style, res]) => ({
+  ...[['square', 32], ['rows', 32], ['square', 128], ['square', 256, true]].map(([style, res, fogOff]) => ({
     // An upright "painting": after import the game is started and photographed from the car's own
     // spawn camera. The whole picture must be in view, above the car, and every pixel's on-screen
     // colour must match the colour the editor promised (the sun is aimed at the picture).
-    // (size 128 stands ~3.5 km away, behind about 28 % of the game's fog)
-    name: `pixel art, upright painting (${style === 'rows' ? 'fine rows' : 'square pixels'}${res !== 32 ? `, size ${res}, in the fog` : ''})`, noDrive: true, skipReach: true,
+    // (size 128 stands ~3.5 km away, behind 17 % of the game's fog; size 256 ~5 km away, where fog
+    // would cover half of it, so the editor makes it for players who turn fog off - tested that way)
+    name: `pixel art, upright painting (${style === 'rows' ? 'fine rows' : 'square pixels'}${res !== 32 ? `, size ${res}, ${fogOff ? 'fog turned off in the game' : 'in the fog'}` : ''})`, noDrive: true, skipReach: true,
+    gameSettings: fogOff ? { FogEnabled: 'false' } : undefined,
     async build(tool) {
       await tool.evaluate(() => switchMode('pixel'));
       const png = path.join(OUT, 'pixel-input.png');
@@ -233,14 +235,17 @@ const scenarios = [
       await tool.evaluate(() => { state.pixels = null; processUpload(); });
       await tool.waitForFunction(() => state.pixels && state.pixels.target === 'upright', { timeout: 10000 });
       const code = await generate(tool);
-      this.px = await tool.evaluate(() => ({ w: state.pixels.w, h: state.pixels.h, env: state.pixels.env, phi: state.pixels.phi, sun: state.pixels.sun, style: state.pixels.style, fog: state.pixels.fog,
+      this.px = await tool.evaluate(() => ({ w: state.pixels.w, h: state.pixels.h, env: state.pixels.env, phi: state.pixels.phi, sun: state.pixels.sun, style: state.pixels.style, fog: state.pixels.fog, fogOff: state.pixels.fogOff, warn: $('resWarn').hidden ? '' : $('resWarn').textContent,
         cells: [...state.pixels.cells].map(c => c < 0 ? null : state.pixels.palette[c]),
         lines: buildPixelLines().map(l => ({ id: l.id, axis: l.axis, points: l.points || Array.from({ length: l.packed.length / 3 }, (_, i) => ({ x: l.packed[3 * i], y: l.packed[3 * i + 1], z: l.packed[3 * i + 2] })) })) }));
       return code;
     },
     check(a) {
-      const blocks = this.px.cells.filter(Boolean).length;
-      return a.nParts === blocks + 1 ? [] : [`expected ${blocks} blocks + 1 start, got ${a.nParts} parts`];
+      const blocks = this.px.cells.filter(Boolean).length, fails = [];
+      if (a.nParts !== blocks + 1) fails.push(`expected ${blocks} blocks + 1 start, got ${a.nParts} parts`);
+      if (!!this.px.fogOff !== !!fogOff) fails.push(`editor ${this.px.fogOff ? 'made the picture for fog off' : 'kept fog on'} (fog ${Math.round(this.px.fog * 100)}%)`);
+      if (fogOff && !/turn fog off/.test(this.px.warn)) fails.push(`no "turn fog off" warning (warning: "${this.px.warn}")`);
+      return fails;
     },
     async inGame(game, a, slug) {
       const { w, h, cells, style, lines } = this.px;
@@ -248,16 +253,23 @@ const scenarios = [
       await gameClick(game, 'Play', { wait: 3500 });
       await game.bringToFront();
       await sleep(300);
-      const view = await game.evaluate(() => {
-        // the camera that last drew a scene to the screen (the game keeps several cameras)
+      // the camera that last drew a scene to the screen (the game keeps several cameras), read before
+      // and after the photo: the car settles on its springs after spawning, so retry until it is still
+      const camera = () => game.evaluate(() => {
         const c = [...window.__pt.renders.values()].filter(r => !r.target).sort((a, b) => b.frame - a.frame)[0].camera;
         c.updateMatrixWorld();
         document.getElementById('ui').style.visibility = 'hidden';
         return { w: innerWidth, h: innerHeight, view: [...c.matrixWorldInverse.elements], proj: [...c.projectionMatrix.elements] };
       });
-      await sleep(400);
       const file = path.join(OUT, `${slug}-spawn-view.png`);
-      await game.screenshot({ path: file });
+      let view;
+      for (let tries = 0; tries < 8; tries++) {
+        const before = await camera();
+        await sleep(300);
+        await game.screenshot({ path: file });
+        view = await camera();
+        if (view.view.every((v, i) => Math.abs(v - before.view[i]) < 1e-4)) break;
+      }
       await game.evaluate(() => { document.getElementById('ui').style.visibility = ''; });
       const img = decodePng(fs.readFileSync(file));
       // editor coordinates → game world: the decoded start part anchors the shift
@@ -277,18 +289,20 @@ const scenarios = [
       if (Math.max(...ys) > view.h * 0.6) fails.push(`picture reaches down behind the car (bottom edge at ${Math.round(Math.max(...ys))} of ${view.h})`);
       const fill = Math.max((Math.max(...xs) - Math.min(...xs)) / view.w, (Math.max(...ys) - Math.min(...ys)) / (view.h * 0.55));
       if (fill < 0.7) fails.push(`picture is too far away (fills ${Math.round(fill * 100)}% of the space it could use)`);
-      // colours: centre of every pixel
+      // colours: centre of every pixel, from a window that stays inside the pixel on screen
+      const pxW = (Math.max(...xs) - Math.min(...xs)) / w, pxH = (Math.max(...ys) - Math.min(...ys)) / h;
+      const rad = Math.max(0, Math.floor(Math.min(pxW, pxH) / 2) - 1);
       let sum = 0, bad = 0, n = 0;
       cells.forEach((c, i) => {
         if (!c) return;
         const x = i % w, r = h - 1 - Math.floor(i / w);
         const [sx, sy] = toScreen(-2 * w + 4 * x + 2, bottom + ph * r + ph / 2, face);
-        const got = samplePixels(img, sx, sy, style === 'rows' ? 1 : 3).rgb;
+        const got = samplePixels(img, sx, sy, rad).rgb;
         const d = Math.max(...got.map((v, k) => Math.abs(v - c.rgb[k])));
         sum += d; n++; if (d > 30) bad++;
       });
       const mean = sum / n;
-      const info = `${this.px.env}, sun ${this.px.phi}° off the face (byte ${this.px.sun}), fog ${Math.round(this.px.fog * 100)}%; picture spans x ${Math.round(Math.min(...xs))}..${Math.round(Math.max(...xs))}, y ${Math.round(Math.min(...ys))}..${Math.round(Math.max(...ys))} of ${view.w}×${view.h}; colour error mean ${mean.toFixed(1)}/255, ${bad}/${n} pixels off`;
+      const info = `${this.px.env}, sun ${this.px.phi}° off the face (byte ${this.px.sun}), ${this.px.fogOff ? `made for fog off (would be ${Math.round(this.px.fog * 100)}% fogged)` : `fog ${Math.round(this.px.fog * 100)}%`}; picture spans x ${Math.round(Math.min(...xs))}..${Math.round(Math.max(...xs))}, y ${Math.round(Math.min(...ys))}..${Math.round(Math.max(...ys))} of ${view.w}×${view.h}; colour error mean ${mean.toFixed(1)}/255, ${bad}/${n} pixels off`;
       if (mean > 10 || bad > n * 0.06) fails.push(`on-screen colours differ from the editor preview (${info})`);
       return { info, fails };
     },
@@ -356,11 +370,11 @@ const scenarios = [
 // ── Runner ─────────────────────────────────────────────────────────────────
 const filter = (process.argv[2] || '').toLowerCase();
 const browser = await launch();
-const game = await openGame(browser);
+const mainGame = await openGame(browser);
 const results = [];
 for (const sc of scenarios.filter(s => s.name.toLowerCase().includes(filter))) {
   const slug = sc.name.replace(/\+/g, 'plus').replace(/-(?=[XZ])/g, 'minus').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase();
-  const fails = []; let info = '';
+  const fails = []; let info = '', cleanup = null;
   process.stdout.write(`\n▶ ${sc.name}\n`);
   const tool = await openTool(browser);
   try {
@@ -371,7 +385,7 @@ for (const sc of scenarios.filter(s => s.name.toLowerCase().includes(filter))) {
     fs.writeFileSync(path.join(OUT, `${slug}.txt`), code);
     if (tool.toolErrors.length) fails.push('editor JS errors: ' + tool.toolErrors.join('; '));
 
-    const a = await analyze(game, code);
+    const a = await analyze(mainGame, code);
     if (!a.decoded) fails.push('the game\'s importer rejected the track code');
     else {
       info = `${a.nParts} parts ${JSON.stringify(a.byName)}`;
@@ -386,7 +400,15 @@ for (const sc of scenarios.filter(s => s.name.toLowerCase().includes(filter))) {
       }
       fails.push(...(sc.check?.(a) || []));
 
-      // The real thing: import through the game UI and drive it
+      // The real thing: import through the game UI and drive it (some scenarios need the player's
+      // settings changed, e.g. fog off: they get a game of their own, in a browser of its own - the
+      // game refuses to run in two tabs of one browser)
+      let game = mainGame;
+      if (sc.gameSettings) {
+        const own = await launch();
+        cleanup = () => own.close();
+        game = await openGame(own, { settings: sc.gameSettings });
+      }
       await importTrack(game, code);
       await screenshot(game, `${slug}-game-imported.png`);
       if (sc.inGame) {
@@ -403,6 +425,7 @@ for (const sc of scenarios.filter(s => s.name.toLowerCase().includes(filter))) {
     fails.push('exception: ' + e.message.split('\n')[0]);
   }
   await tool.close();
+  await cleanup?.();
   results.push({ name: sc.name, fails, info });
   console.log(fails.length ? `  ✗ FAIL\n    - ${fails.join('\n    - ')}` : '  ✓ PASS');
   if (info) console.log('    ' + info);

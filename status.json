@@ -1,6 +1,6 @@
 {
- "updated": "2026-12-04T05:38:56Z",
- "eta": "2026-12-04T07:38:46Z",
+ "updated": "2026-12-04T05:44:23Z",
+ "eta": "2026-12-04T06:29:23Z",
  "state": "working",
- "message": "Just shipped: the new interface and the background map-preview planner with a proven minimum block count. Coming next: upright 'painting' pixel art. The car spawns facing it, with the sun aimed at the picture and colours measured in the real game."
+ "message": "Coming next: the track code is generated together with the preview (no separate Generate step) in every mode. After that: upright 'painting' pixel art, with the car spawning in front of it and the sun aimed at it."
 }

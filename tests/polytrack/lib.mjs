@@ -253,11 +253,25 @@ async function carState(game) {
  */
 export async function drive(game, { route = null, timeoutMs = 90000, maxSpeed = 70, shot = null } = {}) {
   await game.evaluate(() => window.__pt.scenes.clear());   // forget scenes of previous tracks
+  // A small window keeps the (software-rendered) game at a usable frame rate while the autopilot drives
+  const fullView = game.viewport();
+  await game.setViewport({ width: 400, height: 250 });
   await gameClick(game, 'Play', { wait: 2500 });
   const keys = { ArrowUp: false, ArrowLeft: false, ArrowRight: false, ArrowDown: false };
   const set = async (k, on) => { if (keys[k] !== on) { keys[k] = on; await (on ? game.keyboard.down(k) : game.keyboard.up(k)); } };
   const t0 = Date.now();
-  let result = null, seg = 0, startY = null, last = null, movedAt = Date.now();
+  let result = null, startY = null, last = null, movedAt = Date.now();
+  // Route as a polyline with cumulative length, so the car can be tracked by distance along it
+  const cum = [0];
+  if (route) for (let i = 1; i < route.length; i++) cum.push(cum[i - 1] + Math.hypot(route[i][0] - route[i - 1][0], route[i][1] - route[i - 1][1]));
+  const segAt = d => { let i = 0; while (i < cum.length - 2 && cum[i + 1] <= d) i++; return i; };
+  const pointAt = d => {
+    const i = segAt(d), L = cum[i + 1] - cum[i] || 1, t = Math.max(0, Math.min(1, (d - cum[i]) / L));
+    return [route[i][0] + (route[i + 1][0] - route[i][0]) * t, route[i][1] + (route[i + 1][1] - route[i][1]) * t];
+  };
+  const headingAt = d => { const i = segAt(d); return Math.atan2(route[i + 1][1] - route[i][1], route[i + 1][0] - route[i][0]); };
+  const turnBetween = (d1, d2) => { let a = headingAt(d2) - headingAt(d1); while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return Math.abs(a); };
+  let seg = 0, along = 0, bestAlong = 0, progressAt = Date.now(), slowSince = null, everMoved = false, recoveries = 0, trace = 0;
   while (!result) {
     const s = await carState(game); last = s;
     if (/PERSONAL BEST|try again and improve/i.test(s.ui)) { result = { finished: true }; break; }
@@ -265,34 +279,50 @@ export async function drive(game, { route = null, timeoutMs = 90000, maxSpeed = 
     if (!s.pos) { await sleep(100); continue; }
     if (startY === null) startY = s.pos[1];
     if (s.pos[1] < startY - 15) { result = { finished: false, reason: 'car fell off the track' }; break; }
-    if (s.speed > 3) movedAt = Date.now();
-    if (Date.now() - movedAt > 12000) { result = { finished: false, reason: 'car is stuck' }; break; }
-    let steer = 0, target = maxSpeed;
+    if (s.speed > 3) { movedAt = Date.now(); everMoved = true; }
+    if (!route && Date.now() - movedAt > 12000) { result = { finished: false, reason: 'car is stuck' }; break; }
+    let steer = 0, target = maxSpeed, reverse = false;
     if (route) {
-      // advance along the route, then aim at a lookahead point
-      const look = 9 + s.speed * 0.12;
-      while (seg < route.length - 2 && Math.hypot(route[seg + 1][0] - s.pos[0], route[seg + 1][1] - s.pos[2]) < look) seg++;
-      const [ax, az] = route[seg], [bx, bz] = route[seg + 1];
-      const L = Math.hypot(bx - ax, bz - az) || 1;
-      const tProj = Math.max(0, Math.min(1, ((s.pos[0] - ax) * (bx - ax) + (s.pos[2] - az) * (bz - az)) / (L * L)));
-      const tAim = Math.min(1, tProj + look / L);
-      const aim = [ax + (bx - ax) * tAim, az + (bz - az) * tAim];
+      // where on the route is the car? (search a short window ahead, so crossings / bridges do not confuse it)
+      let best = Infinity;
+      for (let j = seg; j < Math.min(seg + 12, route.length - 1); j++) {
+        const [ax, az] = route[j], [bx, bz] = route[j + 1], L2 = (bx - ax) ** 2 + (bz - az) ** 2 || 1;
+        const t = Math.max(0, Math.min(1, ((s.pos[0] - ax) * (bx - ax) + (s.pos[2] - az) * (bz - az)) / L2));
+        const d = Math.hypot(s.pos[0] - ax - (bx - ax) * t, s.pos[2] - az - (bz - az) * t);
+        if (d < best - 0.01) { best = d; seg = j; along = cum[j] + Math.sqrt(L2) * t; }
+      }
+      if (along > bestAlong + 1) { bestAlong = along; progressAt = Date.now(); }
+      if (Date.now() - progressAt > 30000) { result = { finished: false, reason: `car is stuck (${recoveries} recovery attempts)` }; break; }
+      // aim at a point a little further along the route
+      const aim = pointAt(along + 6 + s.speed * 0.12);
       const to = [aim[0] - s.pos[0], aim[1] - s.pos[2]];
       const f = s.fwd, fl = Math.hypot(...f) || 1, tl = Math.hypot(...to) || 1;
       const cross = (f[1] * to[0] - f[0] * to[1]) / (fl * tl);   // < 0: target is to the right
       const dot = (f[0] * to[0] + f[1] * to[1]) / (fl * tl);
       const err = Math.atan2(-cross, dot);                        // > 0: steer right
       if (Math.abs(err) > 0.03) steer = err > 0 ? 1 : -1;
-      // slow down for the corner at the end of this segment and when pointing the wrong way
-      const distToCorner = (1 - tProj) * L;
-      if (seg < route.length - 2 && distToCorner < 45) target = 32;
-      if (Math.abs(err) > 0.35) target = 25;
+      // slow down for bends ahead (more for tight ones) and when pointing the wrong way
+      if (turnBetween(along, along + 45) > 0.2) target = Math.min(target, 34);
+      if (turnBetween(along, along + 22) > 0.9) target = Math.min(target, 20);
+      if (Math.abs(err) > 0.35) target = Math.min(target, 22);
+      if (process.env.DRIVE_TRACE && (trace = (trace || 0) + 1) % 8 === 0) console.log(`    t=${((Date.now() - t0) / 1000).toFixed(1)} pos=${s.pos.map(v => v.toFixed(1))} fwd=${s.fwd.map(v => v.toFixed(2))} v=${s.speed.toFixed(1)} seg=${seg} along=${along.toFixed(1)}/${cum[cum.length - 1].toFixed(0)} off=${best.toFixed(1)} aim=${aim.map(v => v.toFixed(1))} err=${err.toFixed(2)} tgt=${target}`);
+      // pinned against a barrier: back off, steering the other way, then try again
+      if (everMoved && s.speed < 2) slowSince ??= Date.now(); else slowSince = null;
+      if (slowSince && Date.now() - slowSince > 1500) {
+        recoveries++;
+        await set('ArrowUp', false); await set('ArrowLeft', err > 0); await set('ArrowRight', err < 0); await set('ArrowDown', true);
+        await sleep(1300);
+        await set('ArrowDown', false); await set('ArrowLeft', false); await set('ArrowRight', false);
+        slowSince = null;
+        continue;
+      }
     }
     await set('ArrowRight', steer > 0); await set('ArrowLeft', steer < 0);
     await set('ArrowUp', s.speed < target); await set('ArrowDown', s.speed > target + 15);
     await sleep(25);
   }
   for (const k of Object.keys(keys)) await set(k, false);
+  await game.setViewport(fullView); await sleep(300);
   if (shot) await game.screenshot({ path: path.join(OUT, shot) });
   result.time = last?.time; result.checkpoints = last?.cps;
   if (last?.pos) result.lastPos = last.pos.map(v => Math.round(v));

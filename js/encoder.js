@@ -39,7 +39,7 @@ function writeExtra(bin, id, block) {
 }
 
 /**
- * Serialize lines ({id, rot, color?, points:[{x,y,z,cpIndex?}]}) into the PolyTrack binary block list.
+ * Serialize lines ({id, rot, axis?, color?, points:[{x,y,z,cpIndex?}]}) into the PolyTrack binary block list.
  * Coordinates are shifted so all are non-negative; exact duplicate blocks are dropped.
  */
 function buildBinary(lines, environment = 0) {
@@ -49,7 +49,10 @@ function buildBinary(lines, environment = 0) {
     count++;
   }
   if (!count) return new Uint8Array(0);
-  const sx = mnX < 0 ? -mnX : 0, sy = mnY < 0 ? -mnY : 0, sz = mnZ < 0 ? -mnZ : 0;
+  // Shift so every coordinate is non-negative. X / Z shift by whole blocks (multiples of 4), so a
+  // picture's alignment to the map preview's 4 × 4-unit pixel grid survives.
+  const up4 = v => v < 0 ? Math.ceil(-v / 4) * 4 : 0;
+  const sx = up4(mnX), sy = mnY < 0 ? -mnY : 0, sz = up4(mnZ);
 
   const groups = new Map();
   let mxX = 0, mxY = 0, mxZ = 0, dupes = 0;
@@ -58,13 +61,13 @@ function buildBinary(lines, environment = 0) {
     if (!isValidBlockId(id)) throw new Error(`Block ID ${id} does not exist in PolyTrack - the game would reject the whole track.`);
     if (!groups.has(id)) groups.set(id, { blocks: [], seen: new Set() });
     const g = groups.get(id);
-    const rot = l.rot || 0;
+    const rot = l.rot || 0, axis = l.axis || 0;
     for (const p of l.points) {
       const x = Math.round(p.x + sx), y = Math.round(p.y + sy), z = Math.round(p.z + sz);
-      const key = `${x},${y},${z},${rot}`;
+      const key = `${x},${y},${z},${rot},${axis}`;
       if (g.seen.has(key)) { dupes++; continue; }
       g.seen.add(key);
-      g.blocks.push({ x, y, z, rot, color: l.color || 0, cpIdx: p.cpIndex ?? l.cpIndex ?? 0 });
+      g.blocks.push({ x, y, z, rot, axis, color: l.color || 0, cpIdx: p.cpIndex ?? l.cpIndex ?? 0 });
       if (x > mxX) mxX = x; if (y > mxY) mxY = y; if (z > mxZ) mxZ = z;
     }
   }
@@ -82,7 +85,7 @@ function buildBinary(lines, environment = 0) {
     writeU32(bin, blocks.length);
     for (const b of blocks) {
       writeN(bin, b.x, xB); writeN(bin, b.y, yB); writeN(bin, b.z, zB);
-      bin.push(b.rot, 0 /* rotation axis */, b.color);
+      bin.push(b.rot, b.axis, b.color);
       writeExtra(bin, id, b);
     }
   }

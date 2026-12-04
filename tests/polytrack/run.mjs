@@ -15,15 +15,7 @@ import {
   screenshot, topDownShot, samplePixels, gameThumbnail, OUT, UNIT_M,
 } from './lib.mjs';
 
-// Travel directions in game coordinates. PlaneStart rotation r makes the car face DIRS[r].
-const DIRS = { '-Z': [0, -1], '-X': [-1, 0], '+Z': [0, 1], '+X': [1, 0] };
-const HILL_ANGLE = { '+Z': 0, '+X': 90, '-Z': 180, '-X': 270 };  // editor's hill direction angles
 
-/** Add a line shape in the Shape Builder. */
-async function addLine(tool, id, a, b, rot = 0) {
-  await setFields(tool, { shapeType: 'line', lineId: id, lineRot: rot, lsx: a[0], lsy: a[1], lsz: a[2], lex: b[0], ley: b[1], lez: b[2] });
-  await toolClick(tool, '+ Add Shape');
-}
 const toolState = tool => tool.evaluate(() => {
   const r = state.lastKML;
   return r && { blockPts: r.blockPts, start: r.lines.find(l => l.id === 92).points[0] };
@@ -74,29 +66,46 @@ function kmlScenario(name, pathM, { fields = {}, elevation = null, expect = {} }
   };
 }
 
-/** Hill inserter scenario: start, 3 road blocks, hill, 3 road blocks, finish - in one direction. */
-function hillScenario(dir) {
-  const [dx, dz] = DIRS[dir], rot = Object.keys(DIRS).indexOf(dir);
-  const at = n => [dx * n, 0, dz * n];
+/**
+ * Track Builder scenario: lay a recipe (or a random track) through the editor's UI, then check that
+ * the game sees no overlapping parts and that the car can drive the editor's centre line to the finish.
+ */
+function builderScenario(name, recipe, { fields = {}, random = null, expect = {}, extra = {} } = {}) {
   return {
-    name: `hill ${dir}`,
+    name: 'builder ' + name, driveOpts: { maxSpeed: 50, timeoutMs: 240000 },
     async build(tool) {
-      await tool.evaluate(() => switchMode('shape'));
-      await addLine(tool, 92, at(-12), at(-12), rot);       // start, facing the hill
-      await addLine(tool, 25, at(-8), at(0));               // road up to the hill base
-      await setFields(tool, { hillAngleTxt: HILL_ANGLE[dir], hillX: 0, hillY: 0, hillZ: 0, hillWidth: 1 });
-      await toolClick(tool, 'Add Hill to List');
-      // Documented contract: road continues 9 blocks (36 units) after the base block
-      await addLine(tool, 25, at(36), at(44));
-      await addLine(tool, 76, at(48), at(48), rot);       // finish gate must face the travel direction
-      await setFields(tool, { shapeTrackName: this.name });
-      return generate(tool, 'Generate Track Code');
+      await tool.evaluate(() => switchMode('build'));
+      await setFields(tool, { buildCpEvery: 0, ...fields, buildTrackName: this.name });
+      if (random) { await setFields(tool, random); await toolClick(tool, 'New random track'); }
+      else if (recipe in await tool.evaluate(() => BUILD_EXAMPLES)) await setFields(tool, { buildExample: recipe });
+      else await setFields(tool, { buildRecipe: recipe });
+      const code = await generate(tool, 'Generate Track Code');
+      this.ts = await tool.evaluate(() => ({
+        path: state.build.layout.path, collisions: state.build.layout.collisions.length,
+        parts: state.build.layout.parts.length + state.build.extraParts.length, recipe: document.getElementById('buildRecipe').value,
+      }));
+      return code;
+    },
+    // the editor's start block is at (0, 0); the game shifts coordinates so the minimum is 0
+    route(a) {
+      const r = this.ts.path.map(p => [(p.x + a.startPart.x) * UNIT_M, (p.z + a.startPart.z) * UNIT_M]);
+      // allow for the whole track at a crawl (≈ 18 km/h) plus a margin
+      const len = r.reduce((n, p, i) => i ? n + Math.hypot(p[0] - r[i - 1][0], p[1] - r[i - 1][1]) : 0, 0);
+      this.driveOpts = { maxSpeed: 50, timeoutMs: 60000 + len / 5 * 1000 };
+      return r;
     },
     check(a) {
       const fails = [];
-      if ((a.byName.PlaneSlopeUpLong || 0) !== 2 || (a.byName.PlaneSlopeDownLong || 0) !== 2) fails.push('expected 2 + 2 ramp parts, got ' + JSON.stringify(a.byName));
+      if (this.ts.collisions) fails.push(`the editor reports ${this.ts.collisions} collisions for its own track (${this.ts.recipe.slice(0, 80)})`);
+      if (a.nParts !== this.ts.parts) fails.push(`editor laid ${this.ts.parts} parts but the game decoded ${a.nParts}`);
+      if (a.startForward && (a.startForward[0] !== 0 || a.startForward[1] !== -1)) fails.push(`start faces (${a.startForward}), expected north (0,-1)`);
+      for (const [k, v] of Object.entries(expect)) {
+        const got = k.split('.').reduce((o, key) => o?.[key], a) ?? 0;
+        if (typeof v === 'function' ? !v(got) : got !== v) fails.push(`expected ${k} ${typeof v === 'function' ? v : '= ' + v}, got ${got}`);
+      }
       return fails;
     },
+    ...extra,
   };
 }
 
@@ -117,78 +126,55 @@ function drawTestPicture() {
       }
 
 const scenarios = [
+  builderScenario('road: straight', 'S10', { expect: { 'byName.Straight': 10, 'byName.Start': 1, 'byName.Finish': 1 } }),
+  builderScenario('road: every turn size, right and left', 'S3 R1 S3 L1 S3 R2 S2 L2 S2 R3 S2 L3 S2 R4 S2 L4 S2 R5 S2 L5 S3',
+    { expect: { 'byName.TurnSharp': 2, 'byName.TurnShort': 2, 'byName.TurnLong': 2, 'byName.TurnLong2': 2, 'byName.TurnLong3': 2 } }),
+  builderScenario('road: hills, S-bends and checkpoints', 'S3 C U1 S2 D1 S2 U2 C S2 ZL S2 ZR D2 C S3',
+    { expect: { 'checkpointOrders.length': 3, 'byName.SlopeUpLong': 6, 'byName.SlopeDownLong': 6, 'byName.TurnSLeft': 1, 'byName.TurnSRight': 1 } }),
+  builderScenario('road: automatic checkpoints', 'S20 R3 S20 L3 S20', { fields: { buildCpEvery: 10 }, expect: { 'checkpointOrders.length': v => v >= 5 } }),
+  builderScenario('plane: turns, hills and S-bends (width 1)', 'S4 R2 U1 S3 L1 S3 ZL S2 D1 L3 C S4', { fields: { buildStyle: 'plane', buildWidth: 1 } }),
+  builderScenario('plane: turns, hills and S-bends (width 3)', 'S4 R2 U1 S3 L1 S3 ZL S2 D1 L3 C S4',
+    { fields: { buildStyle: 'plane', buildWidth: 3 }, expect: { 'byName.PlaneCheckpoint': 3, 'byName.PlaneFinish': 3, 'byName.PlaneSlopeUpLong': 6 } }),
+  ...['grandprix', 'switchbacks', 'spiral', 'slalom', 'coaster'].map(ex => builderScenario(`example: ${ex}`, ex, { fields: { buildCpEvery: 30 } })),
+  builderScenario('random road track (seed 3)', null, { fields: { buildCpEvery: 30 }, random: { rndSeed: 3, rndLen: 150, rndCurves: 60, rndHills: 40 } }),
+  builderScenario('random road track (seed 11, twisty)', null, { fields: { buildCpEvery: 30 }, random: { rndSeed: 11, rndLen: 150, rndCurves: 100, rndHills: 60 } }),
+  builderScenario('random plane track (seed 5, width 2)', null,
+    { fields: { buildStyle: 'plane', buildWidth: 2, buildCpEvery: 30 }, random: { rndSeed: 5, rndLen: 120, rndCurves: 60, rndHills: 40 } }),
   {
-    name: 'shape straight line',
+    ...builderScenario('extra blocks by name', 'S6', { expect: { 'byName.Block': 12, 'byName.SignWarning': 1 } }),
+    noDrive: true, skipReach: true,
     async build(tool) {
-      await tool.evaluate(() => switchMode('shape'));
-      await addLine(tool, 92, [0, 0, 0], [0, 0, 0]);
-      await addLine(tool, 25, [0, 0, -4], [0, 0, -80]);
-      await addLine(tool, 76, [0, 0, -84], [0, 0, -84]);
-      await setFields(tool, { shapeTrackName: this.name });
-      return generate(tool, 'Generate Track Code');
-    },
-    check: a => a.byName.Plane === 20 ? [] : [`expected 20 road parts for an 80-unit line, got ${a.byName.Plane}`],
-  },
-  {
-    name: 'shape diagonal line',
-    async build(tool) {
-      await tool.evaluate(() => switchMode('shape'));
-      await addLine(tool, 92, [0, 0, 0], [0, 0, 0], 0);
-      await addLine(tool, 25, [0, 0, -4], [-60, 0, -100]);
-      await addLine(tool, 76, [-60, 0, -104], [-60, 0, -104]);
-      await setFields(tool, { shapeTrackName: this.name });
-      this.pts = [[0, 0], [0, -4], [-60, -100], [-60, -104]];
-      return generate(tool, 'Generate Track Code');
-    },
-    route(a) { return this.pts.map(([x, z]) => [(x + a.startPart.x) * UNIT_M, (z + a.startPart.z + 0) * UNIT_M]); },
-    anchorStart: [0, 0],
-  },
-  {
-    name: 'shape filled rectangle', noDrive: true,
-    async build(tool) {
-      await tool.evaluate(() => switchMode('shape'));
-      await setFields(tool, { shapeType: 'filledRect', rectPlane: 'xz', fixedCoord: 0, rectMin1: 0, rectMax1: 40, rectMin2: 0, rectMax2: 40, rectId: 25 });
-      await toolClick(tool, '+ Add Shape');
-      await addLine(tool, 92, [0, 1, 0], [0, 1, 0]);
-      return generate(tool, 'Generate Track Code');
-    },
-    check: a => a.byName.Plane === 121 ? [] : [`expected 11×11 = 121 road parts, got ${a.byName.Plane}`],
-    skipReach: true,
-  },
-  {
-    name: 'shape hollow + filled cube', noDrive: true, skipReach: true,
-    async build(tool) {
-      await tool.evaluate(() => switchMode('shape'));
-      await setFields(tool, { shapeType: 'hollowCube', hcMinX: 0, hcMinY: 0, hcMinZ: 0, hcMaxX: 16, hcMaxY: 4, hcMaxZ: 16, hcId: 25 });
-      await toolClick(tool, '+ Add Shape');
-      await setFields(tool, { shapeType: 'filledCube', fcMinX: 40, fcMinY: 0, fcMinZ: 0, fcMaxX: 48, fcMaxY: 2, fcMaxZ: 8, fcId: 25 });
-      await toolClick(tool, '+ Add Shape');
-      await addLine(tool, 92, [0, 5, 0], [0, 5, 0]);
-      return generate(tool, 'Generate Track Code');
-    },
-  },
-  {
-    name: 'ID test track (all IDs 0-255)', noDrive: true, skipReach: true, allowOverlap: true, noStart: true,
-    async build(tool) {
-      await tool.evaluate(() => switchMode('shape'));
-      await setFields(tool, { minId: 0, maxId: 255 });
-      await toolClick(tool, 'Generate ID Test Track');
-      return generate(tool, 'Generate Track Code');
-    },
-    check: a => a.nParts >= 150 ? [] : [`expected a part for every valid block ID, got only ${a.nParts}`],
-  },
-  {
-    name: 'track without a start block warns in the editor', noDrive: true, noStart: true, skipReach: true,
-    async build(tool) {
-      await tool.evaluate(() => switchMode('shape'));
-      await addLine(tool, 25, [0, 0, 0], [0, 0, -40]);
+      await tool.evaluate(() => switchMode('build'));
+      await setFields(tool, { buildRecipe: 'S6', buildCpEvery: 0, buildTrackName: this.name });
+      // pick blocks by their NAME, as a user would
+      const pick = name => tool.evaluate(name => { const o = [...document.getElementById('exBlock').options].find(o => o.text.startsWith(name + ' ')); return o && o.value; }, name);
+      await setFields(tool, { exBlock: await pick('Block'), exE: 3, exN: 1, exY: 0, exCountE: 3, exCountN: 2, exCountY: 2 });
+      await toolClick(tool, '+ Add blocks');
+      await setFields(tool, { exBlock: await pick('Sign Warning'), exE: -2, exN: 2, exY: 0, exCountE: 1, exCountN: 1, exCountY: 1 });
+      await toolClick(tool, '+ Add blocks');
       const code = await generate(tool, 'Generate Track Code');
-      this.warned = await tool.evaluate(() => /no start block/i.test(document.getElementById('logBox').textContent));
+      this.ts = await tool.evaluate(() => ({ path: state.build.layout.path, collisions: 0, parts: state.build.layout.parts.length + state.build.extraParts.length, recipe: '' }));
       return code;
     },
-    check() { return this.warned ? [] : ['the editor did not warn that the track has no start block']; },
   },
-  ...Object.keys(DIRS).map(hillScenario),
+  {
+    name: 'builder warns when the track runs into itself', noDrive: true, skipReach: true, allowOverlap: true,
+    async build(tool) {
+      await tool.evaluate(() => switchMode('build'));
+      await setFields(tool, { buildRecipe: 'S4 R2 R2 R2 R2 S4', buildTrackName: this.name });
+      this.msg = await tool.evaluate(() => document.getElementById('buildMsg').textContent);
+      this.bad = await tool.evaluate(() => { document.getElementById('buildRecipe').value = 'S4 Q9'; rebuildTrack(); return document.getElementById('buildMsg').textContent; });
+      await setFields(tool, { buildRecipe: 'S4 R2 R2 R2 R2 S4' });
+      return generate(tool, 'Generate Track Code');
+    },
+    check(a) {
+      const fails = [];
+      if (!/runs into/.test(this.msg)) fails.push('no collision warning in the editor: ' + this.msg);
+      if (!/not a piece/.test(this.bad)) fails.push('no readable error for a bad recipe: ' + this.bad);
+      if (!a.overlapTiles) fails.push('the game sees no overlap, so the editor\'s collision warning was wrong');
+      return fails;
+    },
+  },
   ...[['auto', false], ['Summer', true]].map(([envChoice, dither]) => ({
     // A colourful 32×24 scene. After import, the game is photographed from straight above and every
     // pixel's on-screen colour is compared with the colour the editor's preview promised.
@@ -241,18 +227,25 @@ const scenarios = [
       const png = path.join(OUT, 'pixel-input.png');
       fs.writeFileSync(png, Buffer.from((await tool.evaluate(drawTestPicture)).split(',')[1], 'base64'));
       await (await tool.$('#imgUpload')).uploadFile(png);
-      await setFields(tool, { resValue: 48, pixelTarget: 'preview', pixelEnv: envChoice, pixelDither: dither });
+      await setFields(tool, { resValue: 48, pixelTarget: 'preview', pixelEnv: envChoice, pixelDither: dither, pixelOptimizeSec: 2 });
       await toolClick(tool, 'Preview Image');
-      await tool.waitForFunction(() => state.pixels, { timeout: 5000 });
-      this.px = await tool.evaluate(() => ({ w: state.pixels.w, h: state.pixels.h, env: state.pixels.env,
+      await tool.waitForFunction(() => state.pixels && state.pixels.planner && !state.pixels.optimizing, { timeout: 30000 });
+      this.px = await tool.evaluate(() => ({ w: state.pixels.w, h: state.pixels.h, env: state.pixels.env, parts: state.pixels.planner.size(),
         cells: [...state.pixels.cells].map(c => c < 0 ? null : state.pixels.palette[c]) }));
       const code = await generate(tool, 'Generate Pixel Track');
       this.code = code;
       return code;
     },
     check(a) {
+      const fails = [];
       const used = new Set(this.px.cells.filter(Boolean).map(c => String(c.id))).size;
-      return used >= 4 ? [] : [`expected at least 4 of the 5 preview colours to be used, got ${used}`];
+      if (used < 4) fails.push(`expected at least 4 of the 5 preview colours to be used, got ${used}`);
+      // one part paints many preview pixels: far fewer parts than pixels (dithering scatters single pixels)
+      const pixels = this.px.cells.filter(c => c && c.id !== null).length, want = dither ? 2 : 4;
+      if (a.nParts !== this.px.parts) fails.push(`editor planned ${this.px.parts} parts, the game decoded ${a.nParts}`);
+      if (pixels / a.nParts < want) fails.push(`only ${(pixels / a.nParts).toFixed(2)} pixels per part (expected >= ${want})`);
+      this.ratioInfo = `${pixels} pixels painted by ${a.nParts} parts (${(pixels / a.nParts).toFixed(2)} per part)`;
+      return fails;
     },
     async inGame(game) {
       const { w, h, cells, env } = this.px;
@@ -266,7 +259,7 @@ const scenarios = [
         const empty = !c || c.id === null;
         if (empty ? thumb.data[o + 3] !== 0 : (thumb.data[o + 3] !== 255 || c.rgb.some((v, k) => v !== thumb.data[o + k]))) wrong++;
       }
-      const info = `game preview ${thumb.w}×${thumb.h} (${env}): ${wrong} of ${thumb.w * thumb.h} pixels differ from the editor's preview`;
+      const info = `game preview ${thumb.w}×${thumb.h} (${env}): ${wrong} of ${thumb.w * thumb.h} pixels differ from the editor's preview; ${this.ratioInfo}`;
       return { info, fails: wrong ? [info] : [] };
     },
   })),
@@ -296,7 +289,7 @@ for (const sc of scenarios.filter(s => s.name.toLowerCase().includes(filter))) {
   const tool = await openTool(browser);
   try {
     // The game refuses to import a second track with the same name, so every scenario gets its own
-    await setFields(tool, { kmlTrackName: sc.name, shapeTrackName: sc.name, pixelTrackName: sc.name });
+    await setFields(tool, { kmlTrackName: sc.name, buildTrackName: sc.name, pixelTrackName: sc.name });
     const code = await sc.build(tool);
     await screenshot(tool, `${slug}-editor.png`);
     fs.writeFileSync(path.join(OUT, `${slug}.txt`), code);

@@ -82,7 +82,7 @@ function setStat(key, value, label) {
 // ── Mode switching ─────────────────────────────────
 const MODES = {
   kml:   { info: 'KML → 1:1 REAL-WORLD CIRCUIT', labels: { A: 'KML Points', B: 'Road Blocks', C: 'Checkpoints', D: 'Circuit Length' } },
-  shape: { info: 'MANUAL SHAPE BUILDER',         labels: { A: 'Shapes', B: 'Total Blocks', C: 'Unique IDs', D: '' } },
+  build: { info: 'TRACK BUILDER - LAY PIECES END TO END', labels: { A: 'Pieces', B: 'Blocks', C: 'Track Length', D: 'Height Range' } },
   pixel: { info: 'IMAGE → PIXEL ART TRACK',      labels: { A: 'Pixels', B: 'Width (px)', C: 'Height (px)', D: 'Blocks' } },
 };
 
@@ -93,6 +93,7 @@ function switchMode(mode) {
     $('sb-' + name).hidden = name !== mode;
   }
   $('kmlWrap').hidden = mode !== 'kml';
+  $('buildWrap').hidden = mode !== 'build';
   $('pixPanel').hidden = !(mode === 'pixel' && state.pixels);
   $('topInfo').textContent = MODES[mode].info;
 
@@ -100,12 +101,12 @@ function switchMode(mode) {
   for (const [key, label] of Object.entries(MODES[mode].labels)) setStat(key, '-', label);
 
   if (mode === 'kml') { refreshKMLStats(); redrawKML(); }
-  if (mode === 'shape') { refreshShapeUI(); updateHillPreview(num('hillAngleTxt', 0)); }
+  if (mode === 'build') { refreshBuildStats(); drawBuild(); }
   if (mode === 'pixel') { refreshPixelStats(); drawPixelPreview(); }
 }
 
 function redrawCanvases() {
   redrawKML();
   drawPixelPreview();
-  updateHillPreview(num('hillAngleTxt', 0));
+  redrawBuild();
 }

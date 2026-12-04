@@ -6,14 +6,14 @@
 (function init() {
   initTheme();
   initKML();
-  initShapes();
+  initBuilder();
   initPixel();
   switchMode('kml');
 
   let resizeTimer;
   window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(redrawKML, 100);
+    resizeTimer = setTimeout(() => { redrawKML(); redrawBuild(); }, 100);
   });
 
   if (!('CompressionStream' in window)) {

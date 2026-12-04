@@ -21,13 +21,6 @@ const BLOCK = {
   RAMP_SLOPE: 146,       // PlaneSlopeDownLong (upper half of a ramp: incline → flat), placed 2 units higher
 };
 
-const ID_NAMES = {
-  5: 'Start (track piece)', 6: 'Finish (track piece)',
-  25: 'Plane road', 52: 'Checkpoint (track piece)',
-  75: 'Plane checkpoint', 76: 'Plane finish', 92: 'Plane start',
-  145: 'Plane slope, lower half', 146: 'Plane slope, upper half',
-};
-
 /** Highest part ID the game knows, and the gaps below it (verified against the game's importer). */
 const MAX_BLOCK_ID = 189;
 const INVALID_BLOCK_IDS = new Set([60, 89]);
@@ -38,21 +31,17 @@ const isValidBlockId = id => Number.isInteger(id) && id >= 0 && id <= MAX_BLOCK_
  * Ramp rotations confirmed from a 4-direction decode of an in-game track:
  *   ascending  ID145 rot = cardinal, ID146 rot = (cardinal + 2) % 4
  *   descending is the mirror (ID146 first, then ID145, rotations swapped).
- * `angle` is the compass angle used by the hill inserter (0° = +Z, 90° = +X).
  */
 const CARDINALS = [
-  { label: '-Z', angle: 180, dx: 0,  dz: -1, asc145: 0, asc146: 2, dsc146: 0, dsc145: 2 },
-  { label: '-X', angle: 270, dx: -1, dz: 0,  asc145: 1, asc146: 3, dsc146: 1, dsc145: 3 },
-  { label: '+Z', angle: 0,   dx: 0,  dz: 1,  asc145: 2, asc146: 0, dsc146: 2, dsc145: 0 },
-  { label: '+X', angle: 90,  dx: 1,  dz: 0,  asc145: 3, asc146: 1, dsc146: 3, dsc145: 1 },
+  { label: '-Z', dx: 0,  dz: -1, asc145: 0, asc146: 2, dsc146: 0, dsc145: 2 },
+  { label: '-X', dx: -1, dz: 0,  asc145: 1, asc146: 3, dsc146: 1, dsc145: 3 },
+  { label: '+Z', dx: 0,  dz: 1,  asc145: 2, asc146: 0, dsc146: 2, dsc145: 0 },
+  { label: '+X', dx: 1,  dz: 0,  asc145: 3, asc146: 1, dsc146: 3, dsc145: 1 },
 ];
-
-/** Ask for confirmation before building shapes larger than this many blocks. */
-const LARGE_SHAPE_BLOCKS = 250000;
 
 const state = {
   mode: 'kml',
-  shapes: [],     // shape builder entries: { label, lines: [{id, rot, points}] }
+  build: { pieces: [], layout: null, error: null, extras: [], extraParts: [], view: null },   // track builder
   pixelSource: null, // downsampled upload: { w, h, data: RGBA }
   pixels: null,      // colour-matched image: { w, h, cells, env, palette, used }
   code: '',       // last generated track code

@@ -158,22 +158,88 @@ function requantize() {
     background: target === 'preview' ? PREVIEW_COLORS.background : groundRgb(best.env),
     used: [...counts].sort((a, b) => b[1] - a[1]).map(([index, count]) => ({ ...best.palette[index], count })),
   };
+  if (target === 'preview') planPreview();
   $('pixPanel').hidden = state.mode !== 'pixel';
   refreshPixelStats();
   drawPixelPreview();
   renderPixelLegend();
 }
 
+/** Map-preview rank per pixel (0 empty, 1 base, 2 checkpoint, 3 start, 4 finish), spread out by the spacing. */
+const PREVIEW_ID_RANK = { [BLOCK.ROAD]: 1, [BLOCK.CHECKPOINT]: 2, [BLOCK.START]: 3, [BLOCK.FINISH]: 4 };
+function previewRanks(spacing) {
+  const { w, h, cells, palette } = state.pixels;
+  const W = (w - 1) * spacing + 1, H = (h - 1) * spacing + 1, rank = new Uint8Array(W * H);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const c = cells[y * w + x];
+    if (c >= 0 && palette[c].id !== null) rank[y * spacing * W + x * spacing] = PREVIEW_ID_RANK[palette[c].id];
+  }
+  return { W, H, rank };
+}
+
+/**
+ * Work out the fewest parts that paint the colour-matched picture into the map preview
+ * (js/pixel-cover.js). A greedy plan is ready at once; the search for a plan with fewer parts then
+ * keeps running in short slices (so the page stays responsive) for the chosen number of seconds,
+ * updating the block count as it improves.
+ */
+function planPreview() {
+  const px = state.pixels, spacing = int('pixelSpacing', 1, 1, 10);
+  const t0 = performance.now();
+  const { W, H, rank } = previewRanks(spacing);
+  const planner = previewPlanner(W, H, rank);
+  Object.assign(px, { planner, planSpacing: spacing, planPixels: rank.reduce((n, r) => n + (r > 0), 0) });
+  dbg(`Preview plan: greedy ${planner.size()} parts for ${px.planPixels} pixels (${Math.round(performance.now() - t0)} ms)`);
+  optimizePlan();
+}
+
+/**
+ * Keep improving the current plan for the chosen number of seconds, in ~30 ms slices with short pauses
+ * in between so the browser can repaint and handle input.
+ */
+function optimizePlan() {
+  const px = state.pixels, planner = px.planner, token = px.optimizeToken = {};
+  const budget = num('pixelOptimizeSec', 5) * 1000, start = performance.now();
+  px.optimizing = budget > 0;
+  const tick = () => {
+    if (state.pixels !== px || px.optimizeToken !== token) return;   // a newer image / setting took over
+    const before = planner.size();
+    if (performance.now() - start < budget) planner.improve(30);
+    const done = performance.now() - start >= budget;
+    if (!done) {
+      if (planner.size() !== before) refreshPixelStats();
+      setTimeout(tick, 12);
+      return;
+    }
+    px.optimizing = false;
+    refreshPixelStats();
+    dbg(`Preview plan: ${planner.size()} parts for ${px.planPixels} pixels after ${(budget / 1000).toFixed(1)} s of searching`, 'ok');
+  };
+  setTimeout(tick, 0);
+}
+
+/** Number of parts the generated track will contain (excluding the start block of the in-game target). */
+function pixelPartCount() {
+  const { cells, palette, target, planner } = state.pixels;
+  if (target === 'preview') return planner.size();
+  let blocks = 0;
+  for (const c of cells) if (c >= 0 && palette[c].id !== null) blocks++;
+  return blocks;
+}
+
 function refreshPixelStats() {
   if (state.mode !== 'pixel' || !state.pixels) return;
   const { w, h, cells, palette } = state.pixels;
-  let blocks = 0;
-  for (const c of cells) if (c >= 0 && palette[c].id !== null) blocks++;
+  let filled = 0;
+  for (const c of cells) if (c >= 0 && palette[c].id !== null) filled++;
+  const blocks = pixelPartCount();
   setStat('A', (w * h).toLocaleString());
   setStat('B', w);
   setStat('C', h);
   setStat('D', blocks.toLocaleString(), 'Blocks');
   $('pixCount').textContent = blocks.toLocaleString();
+  $('pixRatio').textContent = blocks ? (filled / blocks).toFixed(2) : '-';
+  $('pixOptimizing').hidden = !state.pixels.optimizing;
   $('pixW').textContent = w;
   $('pixH').textContent = h;
 }
@@ -221,12 +287,20 @@ function renderPixelLegend() {
 }
 
 // ── Track generation ───────────────────────────────
-/** One block per pixel (image x → +X, image y → +Z, i.e. upright when seen from above with north up). */
+/**
+ * Image x → +X, image y → +Z, i.e. upright when seen from above with north up.
+ * Map preview: the planned parts (often one part paints many pixels). In-game view: one block per pixel.
+ */
 function buildPixelLines() {
   if (!state.pixels) return [];
   const spacing = int('pixelSpacing', 1, 1, 10) * CS;
   const ox = int('offsetX'), oy = int('offsetY'), oz = int('offsetZ');
   const { w, h, cells, palette, target } = state.pixels;
+  if (target === 'preview') {
+    if (state.pixels.planSpacing !== spacing / CS) planPreview();
+    // the best plan found so far; whole-block offsets keep the parts aligned with the 4 × 4-unit pixel grid
+    return previewPartsToLines(state.pixels.planner.plan(), Math.round(ox / CS) * CS, oy, Math.round(oz / CS) * CS);
+  }
   const groups = new Map();
   for (let py = 0; py < h; py++) for (let px = 0; px < w; px++) {
     const c = cells[py * w + px];
@@ -236,8 +310,7 @@ function buildPixelLines() {
   }
   const lines = [...groups.values()];
   // For driving, the game needs a start block: park one just outside the picture's top-left corner.
-  // (Not for the map preview - it would show up there as a stray blue pixel.)
-  if (lines.length && target === 'game') lines.push({ id: BLOCK.START, rot: 0, points: [{ x: ox - 2 * CS, y: oy, z: oz - 2 * CS }] });
+  if (lines.length) lines.push({ id: BLOCK.START, rot: 0, points: [{ x: ox - 2 * CS, y: oy, z: oz - 2 * CS }] });
   return lines;
 }
 
@@ -251,7 +324,8 @@ async function generatePixel() {
     const env = ENVIRONMENTS.indexOf(state.pixels.env);
     emitCode(await encodeTrack(lines, text('pixelTrackName', 'Pixel Art'), text('pixelAuthor', 'Builder'), env), lines);
     refreshPixelStats();
-    toast('Pixel art track generated!');
+    toast(state.pixels.optimizing ? 'Generated with the best plan so far - still searching for fewer blocks, generate again when it finishes'
+      : 'Pixel art track generated!');
   } catch (e) {
     reportError(e);
   }
@@ -259,4 +333,15 @@ async function generatePixel() {
 
 function initPixel() {
   for (const id of ['pixelTarget', 'pixelEnv', 'pixelUseGround', 'pixelDither']) $(id).addEventListener('change', requantize);
+  $('pixelSpacing').addEventListener('change', () => {
+    if (state.pixels?.target !== 'preview') return;
+    planPreview();
+    refreshPixelStats();
+  });
+  // more time: carry on from the current plan rather than starting over
+  $('pixelOptimizeSec').addEventListener('change', () => {
+    if (state.pixels?.target !== 'preview') return;
+    optimizePlan();
+    refreshPixelStats();
+  });
 }

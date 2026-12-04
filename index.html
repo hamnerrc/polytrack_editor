@@ -24,7 +24,7 @@
 <!-- MODE TABS -->
 <nav class="tabs">
   <button type="button" class="tab on" id="tab-kml" onclick="switchMode('kml')">KML Circuit <span class="pill">1:1 scale</span></button>
-  <button type="button" class="tab" id="tab-shape" onclick="switchMode('shape')">Shape Builder</button>
+  <button type="button" class="tab" id="tab-build" onclick="switchMode('build')">Track Builder <span class="pill">pieces</span></button>
   <button type="button" class="tab" id="tab-pixel" onclick="switchMode('pixel')">Pixel Art</button>
 </nav>
 
@@ -86,159 +86,143 @@
 
 </div><!-- /sb-kml -->
 
-<!-- ════ SHAPE SIDEBAR ════ -->
-<div id="sb-shape" hidden>
+<!-- ════ TRACK BUILDER SIDEBAR ════ -->
+<div id="sb-build" hidden>
 
   <div class="step">
-    <div class="step-hd"><div class="step-num">1</div><div class="step-lbl">Add a shape</div></div>
+    <div class="step-hd"><div class="step-num">1</div><div class="step-lbl">Road type</div></div>
     <div class="field">
-      <label for="shapeType">Shape type</label>
-      <select id="shapeType">
-        <option value="line">Line - point A to point B</option>
-        <option value="filledRect">Filled Rectangle - flat plane</option>
-        <option value="hollowCube">Hollow Cube - walls only</option>
-        <option value="filledCube">Filled Cube - solid volume</option>
+      <label for="buildStyle">Road</label>
+      <select id="buildStyle">
+        <option value="road">Race track - barriers and smooth curves</option>
+        <option value="plane">Open platform - flat blocks, any width</option>
       </select>
     </div>
-
-    <div class="muted-note" style="margin:0 0 .7rem">Coordinates are game units. A road block covers <b>4 × 4 units</b> and is 1 unit tall, so blocks are placed every 4 units sideways and every 1 unit vertically.</div>
-
-    <div id="form-line" class="sf">
-      <div class="field"><label>Block ID</label><input type="number" id="lineId" value="25" min="0" max="189"></div>
-      <div class="field"><label>Start - X · Y · Z</label>
-        <div class="g3"><input type="number" id="lsx" value="0"><input type="number" id="lsy" value="0"><input type="number" id="lsz" value="0"></div>
-      </div>
-      <div class="field"><label>End - X · Y · Z</label>
-        <div class="g3"><input type="number" id="lex" value="100"><input type="number" id="ley" value="0"><input type="number" id="lez" value="0"></div>
-      </div>
-      <div class="field"><label>Rotation (0-3)</label><input type="number" id="lineRot" value="0" min="0" max="3"></div>
-    </div>
-
-    <div id="form-filledRect" class="sf" hidden>
-      <div class="field"><label for="rectPlane">Plane orientation</label>
-        <select id="rectPlane">
-          <option value="xz">XZ - horizontal (floor / ceiling)</option>
-          <option value="xy">XY - vertical (front / back wall)</option>
-          <option value="yz">YZ - vertical (left / right wall)</option>
-        </select>
-      </div>
-      <div class="field"><label id="fixedLabel" for="fixedCoord">Fixed Y</label><input type="number" id="fixedCoord" value="0"></div>
-      <div class="g2">
-        <div class="field"><label id="min1Label">Min X</label><input type="number" id="rectMin1" value="0"></div>
-        <div class="field"><label id="max1Label">Max X</label><input type="number" id="rectMax1" value="100"></div>
-      </div>
-      <div class="g2">
-        <div class="field"><label id="min2Label">Min Z</label><input type="number" id="rectMin2" value="0"></div>
-        <div class="field"><label id="max2Label">Max Z</label><input type="number" id="rectMax2" value="100"></div>
-      </div>
-      <div class="g2">
-        <div class="field"><label>Block ID</label><input type="number" id="rectId" value="25" min="0" max="189"></div>
-        <div class="field"><label>Rotation</label><input type="number" id="rectRot" value="0" min="0" max="3"></div>
-      </div>
-    </div>
-
-    <div id="form-hollowCube" class="sf" hidden>
-      <div class="field"><label>Min corner - X · Y · Z</label>
-        <div class="g3"><input type="number" id="hcMinX" value="0"><input type="number" id="hcMinY" value="0"><input type="number" id="hcMinZ" value="0"></div>
-      </div>
-      <div class="field"><label>Max corner - X · Y · Z</label>
-        <div class="g3"><input type="number" id="hcMaxX" value="100"><input type="number" id="hcMaxY" value="100"><input type="number" id="hcMaxZ" value="100"></div>
-      </div>
-      <div class="g2">
-        <div class="field"><label>Block ID</label><input type="number" id="hcId" value="25" min="0" max="189"></div>
-        <div class="field"><label>Rotation</label><input type="number" id="hcRot" value="0" min="0" max="3"></div>
-      </div>
-    </div>
-
-    <div id="form-filledCube" class="sf" hidden>
-      <div class="field"><label>Min corner - X · Y · Z</label>
-        <div class="g3"><input type="number" id="fcMinX" value="0"><input type="number" id="fcMinY" value="0"><input type="number" id="fcMinZ" value="0"></div>
-      </div>
-      <div class="field"><label>Max corner - X · Y · Z</label>
-        <div class="g3"><input type="number" id="fcMaxX" value="100"><input type="number" id="fcMaxY" value="100"><input type="number" id="fcMaxZ" value="100"></div>
-      </div>
-      <div class="g2">
-        <div class="field"><label>Block ID</label><input type="number" id="fcId" value="25" min="0" max="189"></div>
-        <div class="field"><label>Rotation</label><input type="number" id="fcRot" value="0" min="0" max="3"></div>
-      </div>
-    </div>
-
-    <button type="button" class="btn btn-acc btn-full" onclick="addShape()" style="margin-top:.55rem">+ Add Shape</button>
-  </div>
-
-  <div class="step">
-    <div class="step-hd"><div class="step-num">2</div><div class="step-lbl">Review shape list</div></div>
-    <div class="lines-list" id="linesList"></div>
-    <div class="btn-row">
-      <button type="button" class="btn btn-ghost btn-sm" onclick="exportJSON()">Export JSON</button>
-      <button type="button" class="btn btn-del btn-sm" onclick="clearShapes()">Clear All</button>
-    </div>
-  </div>
-
-  <div class="step">
-    <div class="step-hd"><div class="step-num">3</div><div class="step-lbl">ID test track (optional)</div></div>
-    <div class="info">Generates one block of every ID in a row - useful for seeing what each block type looks like in-game. Replaces the current shape list.</div>
     <div class="g2">
-      <div class="field"><label for="minId">Min ID</label><input type="number" id="minId" value="1" min="0" max="189"></div>
-      <div class="field"><label for="maxId">Max ID</label><input type="number" id="maxId" value="50" min="0" max="189"></div>
+      <div class="field" id="buildWidthField" hidden><label for="buildWidth">Width (blocks)</label><input type="number" id="buildWidth" value="2" min="1" max="12"></div>
+      <div class="field"><label for="buildEnv">Scenery</label>
+        <select id="buildEnv"><option value="0">Summer</option><option value="1">Winter</option><option value="2">Desert</option></select>
+      </div>
+      <div class="field"><label for="buildCpEvery" title="A checkpoint is put on a straight block about this often. 0 = only where you add one yourself.">Checkpoint every … blocks</label><input type="number" id="buildCpEvery" value="30" min="0" max="10000"></div>
     </div>
-    <button type="button" class="btn btn-ghost btn-full" onclick="generateTestTrack()" style="margin-top:.45rem">Generate ID Test Track</button>
+    <label class="chk"><input type="checkbox" id="buildFinish" checked> Put the finish gate at the end</label>
   </div>
 
   <div class="step">
-    <div class="step-hd"><div class="step-num">4</div><div class="step-lbl">Hill inserter</div></div>
-    <div class="info">
-      Places a symmetric hill (ramp up + ramp down, <b>+4 units</b> high) from ramp blocks <b>ID 145</b> and <b>ID 146</b>, rotated to face the chosen direction.<br>
-      The <b>base position</b> is the last flat road block before the hill. The hill is 8 blocks long; flat road continues at <b>base + 36 units</b>.
+    <div class="step-hd"><div class="step-num">2</div><div class="step-lbl">Lay the track</div></div>
+    <div class="info">Pieces join on to the end of the track, like a toy train set - the start is already there. The map on the right shows the result. <b>1 block = 20 m.</b></div>
+    <div class="piece-row">
+      <button type="button" class="btn btn-ghost piece" onclick="addPiece('S')"><span class="pi">↑</span>Straight</button>
+      <label class="piece-n">length <input type="number" id="pcLen" value="5" min="1" max="2000"></label>
     </div>
-
-    <div class="hill-diagram">
-      <canvas id="hillCanvas" width="240" height="160"></canvas>
-      <div class="hint">ROTATION PREVIEW - drag angle or type below</div>
+    <div class="piece-row">
+      <button type="button" class="btn btn-ghost piece" onclick="addPiece('L')"><span class="pi">↰</span>Left</button>
+      <button type="button" class="btn btn-ghost piece" onclick="addPiece('R')"><span class="pi">↱</span>Right</button>
+      <label class="piece-n">curve
+        <select id="pcTurn">
+          <option value="1">Sharp</option><option value="2" selected>Tight</option><option value="3">Medium</option><option value="4">Wide</option><option value="5">Very wide</option>
+        </select>
+      </label>
     </div>
+    <div class="piece-row">
+      <button type="button" class="btn btn-ghost piece" onclick="addPiece('U')"><span class="pi">⤴</span>Hill up</button>
+      <button type="button" class="btn btn-ghost piece" onclick="addPiece('D')"><span class="pi">⤵</span>Hill down</button>
+      <label class="piece-n">levels <input type="number" id="pcHill" value="1" min="1" max="100"></label>
+    </div>
+    <div class="piece-row">
+      <button type="button" class="btn btn-ghost piece" onclick="addPiece('ZL')"><span class="pi">⤺</span>S-bend left</button>
+      <button type="button" class="btn btn-ghost piece" onclick="addPiece('ZR')"><span class="pi">⤻</span>S-bend right</button>
+    </div>
+    <div class="piece-row">
+      <button type="button" class="btn btn-ghost piece" onclick="addPiece('C')"><span class="pi">⚑</span>Checkpoint</button>
+      <button type="button" class="btn btn-ghost piece" onclick="addPiece('J')"><span class="pi">⋯</span>Gap</button>
+      <label class="piece-n">gap <input type="number" id="pcGap" value="1" min="1" max="50"></label>
+    </div>
+    <div class="btn-row">
+      <button type="button" class="btn btn-ghost btn-sm" onclick="undoPiece()">↶ Undo</button>
+      <button type="button" class="btn btn-del btn-sm" onclick="clearTrack()">Clear track</button>
+    </div>
+    <div class="muted-note">One hill level is 20 m up over 4 blocks. A road one level up can cross over the road below.</div>
+  </div>
 
+  <div class="step">
+    <div class="step-hd"><div class="step-num">3</div><div class="step-lbl">Random track</div></div>
+    <div class="info">Invents a whole track that never runs into itself. Use it as it is, or as a starting point.</div>
+    <div class="g2">
+      <div class="field"><label for="rndLen">Length (blocks)</label><input type="number" id="rndLen" value="300" min="10" max="20000"></div>
+      <div class="field"><label for="rndSeed">Seed (empty = new)</label><input type="number" id="rndSeed" placeholder="random"></div>
+    </div>
+    <div class="field range-row"><label for="rndCurves">Curves</label><input type="range" id="rndCurves" min="0" max="100" value="50"><span id="rndCurvesVal"></span></div>
+    <div class="field range-row"><label for="rndHills">Hills</label><input type="range" id="rndHills" min="0" max="100" value="30"><span id="rndHillsVal"></span></div>
+    <div class="btn-row">
+      <button type="button" class="btn btn-acc btn-sm" onclick="randomTrack(false)">New random track</button>
+      <button type="button" class="btn btn-ghost btn-sm" onclick="randomTrack(true)">Add to the end</button>
+    </div>
+    <div class="muted-note" id="rndSeedUsed"></div>
+  </div>
+
+  <div class="step">
+    <div class="step-hd"><div class="step-num">4</div><div class="step-lbl">Track recipe</div></div>
     <div class="field">
-      <label for="hillAngle">Direction angle (degrees, 0 = +Z, 90 = +X)</label>
-      <div class="angle-row">
-        <input type="range" id="hillAngle" min="0" max="359" value="0" oninput="syncHillAngle(this.value)">
-        <input type="number" id="hillAngleTxt" value="0" min="0" max="359" oninput="syncHillAngle(this.value)">
+      <label for="buildExample">Start from an example</label>
+      <select id="buildExample">
+        <option value="">Choose…</option>
+        <option value="grandprix">Grand prix - mixed curves and a hill</option>
+        <option value="switchbacks">Switchbacks - hairpins back and forth</option>
+        <option value="spiral">Spiral tower - climbs round and round</option>
+        <option value="slalom">Slalom - S-bends</option>
+        <option value="coaster">Roller coaster - hills</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="buildRecipe">Your track, as text (you can edit it)</label>
+      <textarea id="buildRecipe" class="recipe" spellcheck="false" placeholder="Empty - use the buttons above, or type e.g.  S10 R3 U1 S5 D1 L2 S8"></textarea>
+    </div>
+    <div class="build-msg" id="buildMsg"></div>
+    <div class="piece-row" style="margin-top:.55rem">
+      <button type="button" class="btn btn-ghost btn-sm" onclick="repeatTrack()">Repeat the whole track</button>
+      <label class="piece-n">× <input type="number" id="repeatTimes" value="2" min="2" max="500"></label>
+    </div>
+    <div class="muted-note">
+      <b>S5</b> straight, 5 blocks · <b>L2</b> / <b>R2</b> left / right turn, size 1 (sharp) to 5 (very wide) · <b>U2</b> / <b>D2</b> hill up / down 2 levels ·
+      <b>ZL</b> / <b>ZR</b> S-bend · <b>C</b> checkpoint · <b>J2</b> gap of 2 blocks · <b>( S4 R2 )x4</b> repeats what is in the brackets.
+    </div>
+  </div>
+
+  <div class="step">
+    <details class="more">
+      <summary><div class="step-num">+</div><div class="step-lbl">Extra blocks, by name (optional)</div></summary>
+      <div class="info" style="margin-top:.7rem">Place any of the game's blocks - scenery, walls, pillars, signs. Positions are counted in blocks from the start; move the pointer over the map to read them off.</div>
+      <div class="field"><label for="exBlock">Block</label><select id="exBlock"></select></div>
+      <div class="field"><label>Position - blocks east · blocks north · height</label>
+        <div class="g3"><input type="number" id="exE" value="3" aria-label="Blocks east"><input type="number" id="exN" value="0" aria-label="Blocks north"><input type="number" id="exY" value="0" aria-label="Height"></div>
       </div>
-    </div>
-
-    <div class="field"><label>Rotation info</label>
-      <div id="hillRotInfo" class="rot-info">Up-ramp rot=0 · Down-ramp rot=2</div>
-    </div>
-
-    <div class="field"><label>Hill base position - X · Y · Z</label>
-      <div class="g3">
-        <input type="number" id="hillX" value="0" placeholder="X">
-        <input type="number" id="hillY" value="0" placeholder="Y">
-        <input type="number" id="hillZ" value="0" placeholder="Z">
+      <div class="field"><label>How many - east · north · stacked up</label>
+        <div class="g3"><input type="number" id="exCountE" value="1" min="1" max="500" aria-label="Count east"><input type="number" id="exCountN" value="1" min="1" max="500" aria-label="Count north"><input type="number" id="exCountY" value="1" min="1" max="200" aria-label="Count up"></div>
       </div>
-    </div>
-
-    <div class="field"><label for="hillWidth">Width (blocks, default 1)</label>
-      <input type="number" id="hillWidth" value="1" min="1" max="20">
-    </div>
-
-    <button type="button" class="btn btn-acc btn-full" onclick="addHill()">Add Hill to List</button>
+      <div class="field"><label for="exRot">Facing</label>
+        <select id="exRot"><option value="0">North</option><option value="3">East</option><option value="2">South</option><option value="1">West</option></select>
+      </div>
+      <button type="button" class="btn btn-ghost btn-full" onclick="addExtra()">+ Add blocks</button>
+      <div class="lines-list" id="extrasList" style="margin-top:.55rem"></div>
+    </details>
   </div>
 
   <div class="step">
     <div class="step-hd"><div class="step-num">5</div><div class="step-lbl">Name &amp; generate</div></div>
-    <div class="field"><label for="shapeTrackName">Track name</label><input type="text" id="shapeTrackName" value="My Track" maxlength="50"></div>
-    <div class="field"><label for="shapeAuthor">Author</label><input type="text" id="shapeAuthor" value="Builder" maxlength="50"></div>
-    <button type="button" class="btn btn-acc cta" onclick="generateShape()">Generate Track Code</button>
+    <div class="field"><label for="buildTrackName">Track name</label><input type="text" id="buildTrackName" value="My Track" maxlength="50"></div>
+    <div class="field"><label for="buildAuthor">Author</label><input type="text" id="buildAuthor" value="Builder" maxlength="50"></div>
+    <button type="button" class="btn btn-acc cta" onclick="generateBuild()">Generate Track Code</button>
   </div>
 
-</div><!-- /sb-shape -->
+</div><!-- /sb-build -->
 
 <!-- ════ PIXEL SIDEBAR ════ -->
 <div id="sb-pixel" hidden>
 
   <div class="step">
     <div class="step-hd"><div class="step-num">1</div><div class="step-lbl">Upload an image</div></div>
-    <div class="info">Each pixel becomes one block. Colours are matched to what PolyTrack really shows: either its <b>map preview</b> (white / yellow / blue / red on dark blue) or the <b>in-game view</b> (16 block colours). Transparent pixels are left empty.</div>
+    <div class="info">In the <b>in-game view</b> each pixel becomes one block. For the <b>map preview</b> the game paints a pixel wherever any part of a block touches it, so large (and tipped-over) parts are used to paint many pixels at once - usually several times fewer blocks. Colours are matched to what PolyTrack really shows: either its <b>map preview</b> (white / yellow / blue / red on dark blue) or the <b>in-game view</b> (16 block colours). Transparent pixels are left empty.</div>
     <div class="field"><label for="imgUpload">Image file (PNG / JPEG / GIF)</label><input type="file" id="imgUpload" accept="image/*"></div>
     <div class="g2">
       <div class="field"><label for="resValue">Resolution (longest side)</label><input type="number" id="resValue" value="64" min="4" max="256"></div>
@@ -266,6 +250,7 @@
         <option value="Desert">Desert - sand</option>
       </select>
     </div>
+    <div class="field"><label for="pixelOptimizeSec">Map preview: time to search for fewer blocks (seconds)</label><input type="number" id="pixelOptimizeSec" value="5" min="0" max="120" step="1"></div>
     <label class="chk"><input type="checkbox" id="pixelUseGround" checked> Use empty space as a colour (no block there)</label>
     <label class="chk"><input type="checkbox" id="pixelDither" checked> Dithering (blend colours with block patterns)</label>
     <div class="muted-note" id="pixelEnvInfo">Preview an image to see which block colours it uses.</div>
@@ -312,6 +297,13 @@
       <div class="cvs-info" id="cvInfo">NO TRACK LOADED</div>
     </div>
 
+    <!-- Track builder map (build mode only) -->
+    <div class="cvs-wrap" id="buildWrap" hidden>
+      <canvas id="buildCanvas" height="460" tabindex="0" aria-label="Track map"></canvas>
+      <div class="cvs-info" id="buildInfo"></div>
+      <div class="cvs-info cvs-info-bl" id="buildHover">CLICK THE MAP, THEN: ↑ STRAIGHT · ← → TURN · W / S HILL UP / DOWN · Q / E S-BEND · C CHECKPOINT · BACKSPACE UNDO</div>
+    </div>
+
     <!-- Pixel preview (pixel mode, after upload) -->
     <div id="pixPanel" hidden>
       <div class="px-grid">
@@ -319,7 +311,8 @@
           <p class="section-label">How it will look in PolyTrack</p>
           <div class="info">This preview uses the game's real colours, so it is how the picture will look in PolyTrack. Change the options in Step 2 to compare.</div>
           <div class="mini-stats">
-            <div class="mini-stat"><div class="sv" id="pixCount">0</div><div class="sl">Blocks</div></div>
+            <div class="mini-stat"><div class="sv" id="pixCount">0</div><div class="sl">Blocks <span id="pixOptimizing" hidden>(optimising…)</span></div></div>
+            <div class="mini-stat"><div class="sv" id="pixRatio">-</div><div class="sl">Pixels / block</div></div>
             <div class="mini-stat"><div class="sv" id="pixW">-</div><div class="sl">Width</div></div>
             <div class="mini-stat"><div class="sv" id="pixH">-</div><div class="sl">Height</div></div>
           </div>
@@ -368,9 +361,12 @@
 <script src="js/geometry.js"></script>
 <script src="js/encoder.js"></script>
 <script src="js/kml.js"></script>
-<script src="js/shapes.js"></script>
-<script src="js/hill.js"></script>
+<script src="js/part-catalog.js"></script>
+<script src="js/track-pieces.js"></script>
+<script src="js/builder.js"></script>
 <script src="js/pixel-palette.js"></script>
+<script src="js/preview-shapes.js"></script>
+<script src="js/pixel-cover.js"></script>
 <script src="js/pixel.js"></script>
 <script src="js/main.js"></script>
 </body>

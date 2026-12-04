@@ -38,6 +38,8 @@ js/site-status.js "Next site update" indicator (reads status.json, which is re-p
 js/pixel-cover.js Fewest-parts planner for map-preview pixel art (set cover, local search, exact small regions, lower-bound proof; runs in a Web Worker)
 js/pixel.js       Colour matching, dithering and pixel-art track generation
 js/main.js        Startup wiring
+tools/site-status/   The site's "next update" forecast: set.py (set and publish), loop.sh (re-publish every 10 min)
+PLAN.md           Work plan: task list, what is in progress, how to resume after a crash
 ```
 
 Scripts are plain (non-module) scripts loaded in order, so the page also works when opened directly from `file://`.

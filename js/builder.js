@@ -116,6 +116,7 @@ function rebuildTrack() {
   }
   build.extraParts = extraParts();
   refreshBuildUI();
+  scheduleCode('build');
 }
 
 const pieceName = i => i < 0 ? 'the start' : i === Infinity ? 'the finish gate'
@@ -350,31 +351,26 @@ function buildKey(ev) {
 }
 
 // ── Generate ───────────────────────────────────────
+/** Track code for the current layout (runs automatically after every change - see scheduleCode). */
 async function generateBuild() {
-  rebuildTrack();
-  if (build.error) { reportError(new Error(build.error)); return; }
+  if (build.error) { showNoCode(build.error); return; }
   const lay = build.layout;
   const lines = lay.toLines();
   for (const p of build.extraParts) lines.push({ id: p.id, rot: p.rot, points: [{ x: p.x, y: p.y, z: p.z }] });
-  log('Compressing…', 'warn');
+  if (!lines.length) { showNoCode('Add some pieces to build a track'); return; }
   dbg(`=== Track Builder: ${build.pieces.length} pieces, ${lay.parts.length} parts ===`);
-  try {
-    emitCode(await encodeTrack(lines, text('buildTrackName', 'My Track'), text('buildAuthor', 'Builder'), int('buildEnv', 0, 0, 2)), lines);
-    if (lay.collisions.length) {
-      log(`Done - ${state.code.length} chars, but ${new Set(lay.collisions.map(c => c.piece)).size} piece(s) run into other parts of the track (red on the map)`, 'warn');
-      toast('Generated - but parts of the track overlap');
-    } else toast('Track generated!');
-    refreshBuildStats();
-  } catch (e) {
-    reportError(e);
-  }
+  emitCode(await encodeTrack(lines, text('buildTrackName', 'My Track'), text('buildAuthor', 'Builder'), int('buildEnv', 0, 0, 2)), lines);
+  if (lay.collisions.length) log(`Code ready - ${state.code.length.toLocaleString()} characters, but ${new Set(lay.collisions.map(c => c.piece)).size} piece(s) run into other parts of the track (red on the map)`, 'warn');
+  refreshBuildStats();
 }
+CODE_MAKERS.build = generateBuild;
 
 function initBuilder() {
   initBlockPicker();
   recipeBox().addEventListener('input', rebuildTrack);
   for (const id of ['buildStyle', 'buildWidth', 'buildCpEvery', 'buildFinish']) $(id).addEventListener('change', rebuildTrack);
   $('buildExample').addEventListener('change', ev => loadExample(ev.target.value));
+  for (const id of ['buildTrackName', 'buildAuthor', 'buildEnv']) for (const ev of ['input', 'change']) $(id).addEventListener(ev, () => scheduleCode('build', 400));
   for (const id of ['rndCurves', 'rndHills']) {
     const sync = () => { $(id + 'Val').textContent = $(id).value + '%'; };
     $(id).addEventListener('input', sync); sync();

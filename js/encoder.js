@@ -42,7 +42,7 @@ function writeExtra(bin, id, block) {
  * Serialize lines ({id, rot, axis?, color?, points:[{x,y,z,cpIndex?}]}) into the PolyTrack binary block list.
  * Coordinates are shifted so all are non-negative; exact duplicate blocks are dropped.
  */
-function buildBinary(lines, environment = 0) {
+function buildBinary(lines, environment = 0, sun = 0) {
   let mnX = Infinity, mnY = Infinity, mnZ = Infinity, count = 0;
   for (const l of lines) for (const p of l.points) {
     if (p.x < mnX) mnX = p.x; if (p.y < mnY) mnY = p.y; if (p.z < mnZ) mnZ = p.z;
@@ -73,7 +73,7 @@ function buildBinary(lines, environment = 0) {
   }
 
   const bin = [];
-  bin.push(environment, 0 /* sun direction */); writeU32(bin, 0); writeU32(bin, 0); writeU32(bin, 0);
+  bin.push(environment, sun); writeU32(bin, 0); writeU32(bin, 0); writeU32(bin, 0);
   const xB = byteWidth(mxX), yB = byteWidth(mxY), zB = byteWidth(mxZ);
   bin.push((zB << 4) | (yB << 2) | xB);
   dbg(`Binary: max=(${mxX},${mxY},${mxZ}) bw=(${xB},${yB},${zB}) shift=(${sx},${sy},${sz})`);
@@ -100,9 +100,13 @@ function encodeLabel(str) {
   return bytes.length <= 255 ? bytes : bytes.slice(0, 255);
 }
 
-/** environment: 0 = Summer, 1 = Winter, 2 = Desert (ground colour and scenery). */
-async function encodeTrack(lines, name, author, environment = 0) {
-  const bin = buildBinary(lines, environment);
+/**
+ * environment: 0 = Summer, 1 = Winter, 2 = Desert (ground colour and scenery).
+ * sun: 0-179 - the sun stands at compass angle 2 × sun degrees (0 = +X, 45 = +Z), always about 38° high
+ * (the game's light direction is normalize(cos a, 0.78, sin a)).
+ */
+async function encodeTrack(lines, name, author, environment = 0, sun = 0) {
+  const bin = buildBinary(lines, environment, ((Math.round(sun) % 180) + 180) % 180);
   const nb = encodeLabel(name), ab = encodeLabel(author);
   const full = new Uint8Array(2 + nb.length + ab.length + bin.length);
   let o = 0;
@@ -121,13 +125,13 @@ function emitCode(code, lines = []) {
   setStat('E', (code.length / 1024).toFixed(1) + ' KB');
   // Without a start block the game has nowhere to put the car
   const hasStart = lines.some(l => START_IDS.has(l.id) && l.points.length);
-  if (hasStart) log(`Done - ${code.length} chars`, 'ok');
-  else { log(`Done - ${code.length} chars, but there is no start block (e.g. ID 92), so the track cannot be driven`, 'warn'); toast('Warning: track has no start block'); }
+  if (hasStart || state.mode === 'pixel') log(`Code ready - ${code.length.toLocaleString()} characters`, 'ok');
+  else log(`Code ready - ${code.length.toLocaleString()} characters, but there is no start block (e.g. ID 92), so the track cannot be driven`, 'warn');
   dbg(`Encoded: ${code.length} chars`, 'ok');
 }
 
 async function copyCode() {
-  if (!state.code) { toast('Generate a track first'); return; }
+  if (!state.code) { toast('Nothing to copy yet'); return; }
   try {
     await navigator.clipboard.writeText(state.code);
     toast('Copied!');
@@ -142,7 +146,7 @@ async function copyCode() {
 }
 
 function downloadCode() {
-  if (!state.code) { toast('Generate a track first'); return; }
+  if (!state.code) { toast('Nothing to download yet'); return; }
   const name = ($(state.mode + 'TrackName')?.value || 'polytrack').replace(/\W+/g, '_') || 'polytrack';
   downloadBlob(state.code, 'text/plain', name + '.txt');
 }

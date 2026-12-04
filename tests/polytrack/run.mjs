@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   launch, openTool, openGame, setFields, toolClick, generate, kml, analyze, importTrack, drive,
-  screenshot, topDownShot, samplePixels, gameThumbnail, OUT, UNIT_M,
+  screenshot, topDownShot, samplePixels, gameThumbnail, gameClick, decodePng, sleep, OUT, UNIT_M,
 } from './lib.mjs';
 
 

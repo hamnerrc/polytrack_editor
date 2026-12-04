@@ -72,11 +72,41 @@ function toggleDebug() {
 }
 
 /** Report an error to the status line, debug console and toast. */
-function reportError(e) {
+function reportError(e, { quiet = false } = {}) {
   console.error(e);
   dbg('ERROR: ' + e.message, 'err');
   log(e.message, 'err');
-  toast('Error - see debug log');
+  if (!quiet) toast('Error - see debug log');
+}
+
+// ── Live code generation ───────────────────────────
+// Each mode regenerates its track code whenever its preview changes, so the preview and the code
+// always belong together (there is no separate "Generate" step). Modes register a maker:
+// CODE_MAKERS[mode] = async () => { ...emitCode(...) or showNoCode(...) }.
+const CODE_MAKERS = {};
+const codeGen = { timer: 0, wanted: 0, done: 0, chain: Promise.resolve() };
+/** Regenerate the code of `mode` (if it is the current mode) after `delay` ms of quiet. */
+function scheduleCode(mode = state.mode, delay = 200) {
+  if (mode !== state.mode || !CODE_MAKERS[mode]) return;
+  const ticket = ++codeGen.wanted;
+  clearTimeout(codeGen.timer);
+  codeGen.timer = setTimeout(() => {
+    codeGen.chain = codeGen.chain.then(async () => {
+      if (ticket === codeGen.wanted) {   // skip runs a newer change has made pointless
+        try { await CODE_MAKERS[state.mode](); } catch (e) { reportError(e, { quiet: true }); }
+      }
+      codeGen.done = Math.max(codeGen.done, ticket);
+    });
+  }, delay);
+}
+/** True once the code matches the latest change (tests wait for this). */
+const codeIsCurrent = () => codeGen.done >= codeGen.wanted;
+/** No code for the current input: clear the output and say why. */
+function showNoCode(msg) {
+  state.code = '';
+  $('outputCode').textContent = 'The PolyTrack import code appears here - paste it into the game\'s Import dialog.';
+  setStat('E', '-');
+  log(msg);
 }
 
 // ── Stats bar ──────────────────────────────────────
@@ -155,6 +185,7 @@ function switchMode(mode) {
   if (mode === 'kml') { refreshKMLStats(); redrawKML(); }
   if (mode === 'build') { refreshBuildStats(); drawBuild(); }
   if (mode === 'pixel') { refreshPixelStats(); drawPixelPreview(); }
+  scheduleCode(mode, 0);   // the output shows this mode's code
 }
 
 /** Pixel mode shows the picture once there is one, otherwise an empty state. */

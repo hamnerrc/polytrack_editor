@@ -388,7 +388,7 @@ function drawKMLCanvas(blockPts, cps = [], useElev = false) {
 
 function refreshKMLStats() {
   const s = state.lastKML?.stats;
-  if (!s) return;
+  if (!s) { for (const k of 'ABCD') setStat(k, '-'); return; }
   setStat('A', s.points, 'KML Points');
   setStat('B', s.roadBlocks.toLocaleString(), 'Road Blocks');
   setStat('C', s.checkpoints, 'Checkpoints');
@@ -409,7 +409,17 @@ function densify(coords, maxM) {
 }
 
 /** Replace .alt on each {lat, lon} with real terrain altitude (metres) from open-elevation.com. */
+const elevationCache = new Map();   // "lat,lon" → metres, so edits don't fetch the same points again
 async function fetchElevation(coords, onProgress) {
+  const key = c => c.lat.toFixed(6) + ',' + c.lon.toFixed(6);
+  const missing = coords.filter(c => !elevationCache.has(key(c)));
+  if (missing.length) {
+    const got = await fetchElevationApi(missing, onProgress);
+    got.forEach(c => elevationCache.set(key(c), c.alt));
+  }
+  return coords.map(c => ({ ...c, alt: elevationCache.get(key(c)) }));
+}
+async function fetchElevationApi(coords, onProgress) {
   const out = [...coords];
   const batches = Math.ceil(coords.length / ELEVATION_BATCH);
   for (let i = 0; i < coords.length; i += ELEVATION_BATCH) {
@@ -438,76 +448,68 @@ async function fetchElevation(coords, onProgress) {
 }
 
 // ── Generate ───────────────────────────────────────
+/**
+ * Preview + track code for the current KML and options. Runs automatically whenever the KML or an
+ * option changes (see scheduleCode), so the map and the code always match.
+ */
 async function generateKML() {
-  const btn = $('kmlBtn');
-  const label = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = '⏳ Working…';
-  try {
-    const txt = $('kmlInput').value.trim();
-    if (!txt) { log('Paste or load a KML file first.', 'err'); toast('Paste or load a KML file first'); return; }
-    dbg('=== KML Generate ===');
-    log('Parsing KML…', 'warn');
-
-    const coords = parseKML(txt);
-    let dist = 0;
-    for (let i = 1; i < coords.length; i++) dist += haversineM(coords[i - 1].lon, coords[i - 1].lat, coords[i].lon, coords[i].lat);
-
-    // Smooth with RDP once; keep indices so elevation can be fetched for the kept lon/lat points
-    const kept = rdpIndices(toLocal(coords), RDP_TOLERANCE_M);
-    let smoothed = kept.map(i => coords[i]);
-    dbg(`RDP: ${coords.length}→${smoothed.length} pts (tol=${RDP_TOLERANCE_M}m)`, 'warn');
-
-    const useElevation = $('useElevation').checked;
-    let dLabel = 'Circuit Length', dValue = (dist / 1000).toFixed(2) + ' km';
-    if (useElevation) {
-      // RDP only looks at the map outline, so re-insert points along long straights -
-      // otherwise hills and dips between two corners would be lost
-      smoothed = densify(smoothed, ELEVATION_SAMPLE_M);
-      btn.textContent = `⏳ Fetching elevation (0/${smoothed.length})…`;
-      log(`Fetching elevation for ${smoothed.length} pts…`, 'warn');
-      smoothed = await fetchElevation(smoothed, (done, total) => {
-        btn.textContent = `⏳ Elevation ${done}/${total}…`;
-        log(`Elevation: ${done}/${total}…`, 'warn');
-      });
-      const [lo, hi] = minMax(smoothed.map(c => c.alt));
-      dbg(`Elevation range: ${lo.toFixed(1)}m - ${hi.toFixed(1)}m (${Math.round(hi - lo)}m)`, 'ok');
-      dLabel = 'Elev Range'; dValue = Math.round(hi - lo) + 'm';
-    }
-
-    btn.textContent = '⏳ Building track…';
-    const result = kmlPathToLines(toLocal(smoothed), {
-      ox: int('originX', 0),
-      oy: int('originY', 0),
-      oz: int('originZ', 0),
-      roadWidth: int('roadWidth', 1, 1, 10),
-      turnAngle: clamp(num('turnAngle', 30), 5, 90),
-      useElevation,
-    });
-    result.stats = { points: coords.length, roadBlocks: result.roadBlocks, checkpoints: result.cps.length, dLabel, dValue };
-    state.lastKML = result;
-    refreshKMLStats();
-    drawKMLCanvas(result.blockPts, result.cps, result.useElevation);
-
-    log('Compressing…', 'warn');
-    const code = await encodeTrack(result.lines, text('kmlTrackName', 'My Circuit'), text('kmlAuthor', 'Builder'));
-    emitCode(code, result.lines);
-    toast('Circuit generated!');
-  } catch (e) {
-    reportError(e);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = label;
+  const txt = $('kmlInput').value.trim();
+  if (!txt) {
+    state.lastKML = null; refreshKMLStats(); redrawKML();
+    showNoCode('Load a KML file to start');
+    return;
   }
+  dbg('=== KML Generate ===');
+  let coords;
+  try { coords = parseKML(txt); } catch (e) {
+    state.lastKML = null; refreshKMLStats(); redrawKML();
+    showNoCode(e.message);
+    return;
+  }
+  let dist = 0;
+  for (let i = 1; i < coords.length; i++) dist += haversineM(coords[i - 1].lon, coords[i - 1].lat, coords[i].lon, coords[i].lat);
+
+  // Smooth with RDP once; keep indices so elevation can be fetched for the kept lon/lat points
+  const kept = rdpIndices(toLocal(coords), RDP_TOLERANCE_M);
+  let smoothed = kept.map(i => coords[i]);
+  dbg(`RDP: ${coords.length}→${smoothed.length} pts (tol=${RDP_TOLERANCE_M}m)`, 'warn');
+
+  const useElevation = $('useElevation').checked;
+  let dLabel = 'Circuit Length', dValue = (dist / 1000).toFixed(2) + ' km';
+  if (useElevation) {
+    // RDP only looks at the map outline, so re-insert points along long straights -
+    // otherwise hills and dips between two corners would be lost
+    smoothed = densify(smoothed, ELEVATION_SAMPLE_M);
+    log(`Fetching elevation for ${smoothed.length} points…`, 'warn');
+    smoothed = await fetchElevation(smoothed, (done, total) => log(`Elevation: ${done}/${total}…`, 'warn'));
+    const [lo, hi] = minMax(smoothed.map(c => c.alt));
+    dbg(`Elevation range: ${lo.toFixed(1)}m - ${hi.toFixed(1)}m (${Math.round(hi - lo)}m)`, 'ok');
+    dLabel = 'Elev Range'; dValue = Math.round(hi - lo) + 'm';
+  }
+
+  const result = kmlPathToLines(toLocal(smoothed), {
+    ox: int('originX', 0),
+    oy: int('originY', 0),
+    oz: int('originZ', 0),
+    roadWidth: int('roadWidth', 1, 1, 10),
+    turnAngle: clamp(num('turnAngle', 30), 5, 90),
+    useElevation,
+  });
+  result.stats = { points: coords.length, roadBlocks: result.roadBlocks, checkpoints: result.cps.length, dLabel, dValue };
+  state.lastKML = result;
+  refreshKMLStats();
+  drawKMLCanvas(result.blockPts, result.cps, result.useElevation);
+  emitCode(await encodeTrack(result.lines, text('kmlTrackName', 'My Circuit'), text('kmlAuthor', 'Builder')), result.lines);
 }
+CODE_MAKERS.kml = generateKML;
 
 // ── File loading ───────────────────────────────────
 function loadKMLFile(file) {
   const reader = new FileReader();
   reader.onload = ev => {
     $('kmlInput').value = ev.target.result;
-    log('File loaded: ' + file.name, 'ok');
-    toast('Loaded ' + file.name);
+    dbg('File loaded: ' + file.name, 'ok');
+    scheduleCode('kml', 0);
   };
   reader.onerror = () => reportError(new Error('Could not read ' + file.name));
   reader.readAsText(file);
@@ -515,6 +517,10 @@ function loadKMLFile(file) {
 
 function initKML() {
   $('useElevation').addEventListener('change', e => { $('elevNote').hidden = !e.target.checked; });
+  // any change re-makes the preview and the code
+  $('kmlInput').addEventListener('input', () => scheduleCode('kml', 600));
+  for (const id of ['roadWidth', 'turnAngle', 'useElevation', 'originX', 'originY', 'originZ', 'kmlTrackName', 'kmlAuthor'])
+    for (const ev of ['input', 'change']) $(id).addEventListener(ev, () => scheduleCode('kml', 400));
 
   const zone = $('dropZone'), input = $('fileInput');
   zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add('over'); });

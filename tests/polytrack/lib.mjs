@@ -73,19 +73,21 @@ export async function toolClick(tool, text) {
   if (!ok) throw new Error('editor button not found: ' + text);
 }
 
-/** Click a "Generate" button and wait for the track code (or throw the editor's error message). */
-export async function generate(tool, buttonText) {
-  await tool.evaluate(() => { document.getElementById('outputCode').textContent = ''; document.getElementById('logBox').textContent = ''; });
-  await toolClick(tool, buttonText);
-  await tool.waitForFunction(() => {
-    const log = document.getElementById('logBox');
-    return log.textContent.startsWith('Done') || !!log.querySelector('.err');
-  }, { timeout: 60000 });
+/**
+ * The track code for the editor's current state. The editor regenerates its code by itself after
+ * every change; this asks for a fresh run, waits until the code is current and returns it
+ * (or throws the editor's error message). `_label` is ignored (kept for older call sites).
+ */
+export async function generate(tool, _label) {
+  await tool.evaluate(() => { document.getElementById('logBox').textContent = ''; scheduleCode(state.mode, 0); });
+  await tool.waitForFunction(() => codeIsCurrent() && document.getElementById('logBox').textContent !== '', { timeout: 120000 });
   const r = await tool.evaluate(() => ({
     err: document.getElementById('logBox').querySelector('.err')?.textContent,
-    code: document.getElementById('outputCode').textContent,
+    msg: document.getElementById('logBox').textContent,
+    code: state.code,
   }));
   if (r.err) throw new Error('editor error: ' + r.err);
+  if (!r.code) throw new Error('editor made no code: ' + r.msg);
   return r.code;
 }
 

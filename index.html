@@ -87,12 +87,11 @@
   </section>
 
   <section class="sec">
-    <h2 class="sec-hd"><span class="sec-n">3</span>Export</h2>
+    <h2 class="sec-hd"><span class="sec-n">3</span>Track details</h2>
     <div class="grid2">
       <label class="field"><span>Track name</span><input type="text" id="kmlTrackName" value="My Circuit" maxlength="50"></label>
       <label class="field"><span>Author</span><input type="text" id="kmlAuthor" value="Builder" maxlength="50"></label>
     </div>
-    <button type="button" class="btn btn-primary btn-block" id="kmlBtn" onclick="generateKML()">Generate Circuit Code</button>
   </section>
 </div>
 
@@ -218,12 +217,11 @@
   </section>
 
   <section class="sec">
-    <h2 class="sec-hd"><span class="sec-n">5</span>Export</h2>
+    <h2 class="sec-hd"><span class="sec-n">5</span>Track details</h2>
     <div class="grid2">
       <label class="field"><span>Track name</span><input type="text" id="buildTrackName" value="My Track" maxlength="50"></label>
       <label class="field"><span>Author</span><input type="text" id="buildAuthor" value="Builder" maxlength="50"></label>
     </div>
-    <button type="button" class="btn btn-primary btn-block" onclick="generateBuild()">Generate Track Code</button>
   </section>
 </div>
 
@@ -246,7 +244,17 @@
     <select id="pixelTarget" class="seg-src seg-cards" aria-label="Where the picture is seen">
       <option value="preview" data-desc="Track page thumbnail · 5 colours · fewest blocks">Map preview</option>
       <option value="game" data-desc="Flat on the ground · 16 colours">In game</option>
+      <option value="upright" data-desc="Standing like a painting · the car spawns facing it">Upright painting</option>
     </select>
+    <div class="only-upright" hidden>
+      <label class="field up-field"><span>Pixels</span>
+        <select id="uprightStyle" class="seg-src" aria-label="Upright pixel shape">
+          <option value="square">Square</option>
+          <option value="rows">Fine rows</option>
+        </select>
+      </label>
+      <p class="hint" id="uprightHint">Square: one tipped block per pixel. Fine rows: flat blocks stacked, each pixel 4× wider than tall, for 4× the detail up and down (and 4× the blocks). The sun is aimed at the picture at the angle that matches the image best.</p>
+    </div>
     <div class="only-preview">
       <label class="slider"><span>Search</span><input type="range" id="pixelOptimizeSec" min="0" max="60" value="5" step="1"><output id="pixelOptimizeSecVal"></output></label>
       <p class="hint">How long to look for a plan with even fewer blocks (runs in the background; stops early once the plan is proven optimal).</p>
@@ -263,7 +271,7 @@
         <option value="Desert">Desert</option>
       </select>
     </label>
-    <label class="switch-row"><span>Empty space as a colour<small>Leave pixels that match the ground empty</small></span><input type="checkbox" class="switch" id="pixelUseGround" checked></label>
+    <label class="switch-row not-upright"><span>Empty space as a colour<small>Leave pixels that match the ground empty</small></span><input type="checkbox" class="switch" id="pixelUseGround" checked></label>
     <label class="switch-row"><span>Dithering<small>Blend colours with patterns (more blocks)</small></span><input type="checkbox" class="switch" id="pixelDither" checked></label>
     <p class="hint" id="pixelEnvInfo">Choose an image to see which colours it uses.</p>
     <div class="legend" id="pixelLegend"></div>
@@ -282,12 +290,11 @@
   </section>
 
   <section class="sec">
-    <h2 class="sec-hd"><span class="sec-n">4</span>Export</h2>
+    <h2 class="sec-hd"><span class="sec-n">4</span>Track details</h2>
     <div class="grid2">
       <label class="field"><span>Track name</span><input type="text" id="pixelTrackName" value="Pixel Art" maxlength="50"></label>
       <label class="field"><span>Author</span><input type="text" id="pixelAuthor" value="Builder" maxlength="50"></label>
     </div>
-    <button type="button" class="btn btn-primary btn-block" onclick="generatePixel()">Generate Pixel Track</button>
   </section>
 </div>
 </aside>
@@ -367,6 +374,7 @@
 <script src="js/track-pieces.js"></script>
 <script src="js/builder.js"></script>
 <script src="js/pixel-palette.js"></script>
+<script src="js/pixel-palette-upright.js"></script>
 <script src="js/preview-shapes.js"></script>
 <script src="js/pixel-cover.js"></script>
 <script src="js/pixel.js"></script>

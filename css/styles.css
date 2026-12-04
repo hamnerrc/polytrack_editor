@@ -220,6 +220,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 .sec > .hint:first-of-type { margin-top: -.3rem; margin-bottom: .75rem; }
 
 .field { display: block; margin: 0 0 .7rem; }
+.up-field { margin-top: .8rem; }
 .field:last-child { margin-bottom: 0; }
 .field > span { display: block; margin-bottom: .3rem; color: var(--text); font-size: 12.5px; font-weight: 550; }
 .field > span em { color: var(--muted); font-style: normal; font-weight: 400; }

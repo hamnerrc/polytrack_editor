@@ -3,11 +3,16 @@
 // PIXEL ART - full-colour, matched to the game's real block colours
 // ══════════════════════════════════════════════════
 //
-// Two targets:
+// Three targets:
 //  - "preview": the map preview the game shows on a track's page before you enter it. The game
 //    draws that picture itself, one pixel per block, with exactly five colours (see PREVIEW_COLORS).
-//  - "game": the 3D view while driving. PIXEL_PALETTE (js/pixel-palette.js) holds the colour every
-//    flat block really has on screen, measured per environment, plus the colour of bare ground.
+//  - "game": flat on the ground in the 3D view. PIXEL_PALETTE (js/pixel-palette.js) holds the colour
+//    every flat block really has on screen, measured per environment, plus the colour of bare ground.
+//  - "upright": standing up like a painting, with the car spawning in front of it, facing it, at a
+//    distance that frames it. Square pixels (blocks tipped onto their side, 4 × 4 units each) or fine
+//    rows (flat blocks stacked, 4 units wide × 1 tall: 4× the detail up and down). The track's sun is
+//    aimed at the picture at the angle whose lighting reproduces the image best; UPRIGHT_PALETTE
+//    (js/pixel-palette-upright.js) holds the measured colours for each sun angle.
 // Each image pixel is assigned the palette entry that looks closest (distance in the perceptual OKLab space), optionally with
 // Floyd–Steinberg dithering so gradients and in-between colours are approximated by block patterns.
 
@@ -44,6 +49,21 @@ function rgbToOklab([r, g, b]) {
     1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
     0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
   ];
+}
+
+/**
+ * Palette of an upright picture: [{ id, color, axis, rgb, lab }] for one environment, pixel style
+ * ('square' / 'rows') and sun angle (index into UPRIGHT_SUN_PHIS). Faces that look the same are merged.
+ */
+function uprightPalette(envName, style, phiIndex) {
+  const out = [];
+  for (const e of UPRIGHT_PALETTE[envName]) {
+    if (e.style !== style) continue;
+    const rgb = e.rgb[phiIndex];
+    if (out.some(o => Math.max(...o.rgb.map((v, k) => Math.abs(v - rgb[k]))) <= 3)) continue;
+    out.push({ id: e.id, color: e.color, axis: e.axis, rgb, lab: rgbToOklab(rgb) });
+  }
+  return out;
 }
 
 /** Palette for a target + environment: [{ id, color, rgb, lab }]; id null = no block (empty cell). */
@@ -119,13 +139,13 @@ function quantize(src, palette, dither, sample = 1) {
 
 // ── Image loading ──────────────────────────────────
 /** Downsample an image to at most `res` pixels on its longest side; returns { w, h, data: RGBA }. */
-function downsample(img, res, keepAspect) {
+function downsample(img, res, keepAspect, rowsPerPixel = 1) {
   let tw = res, th = res;
   if (keepAspect) {
     if (img.width >= img.height) th = Math.round(img.height * (res / img.width));
     else tw = Math.round(img.width * (res / img.height));
   }
-  tw = clamp(tw, 1, pixelMaxRes()); th = clamp(th, 1, pixelMaxRes());
+  tw = clamp(tw, 1, pixelMaxRes()); th = clamp(th, 1, pixelMaxRes()) * rowsPerPixel;   // fine rows: 4 per square
   const off = document.createElement('canvas');
   off.width = tw; off.height = th;
   const oc = off.getContext('2d', { willReadFrequently: true });
@@ -157,7 +177,8 @@ function processUpload() {
 /** Downsample the loaded image to the chosen size and colour-match it. */
 function resampleImage() {
   if (!state.pixelImage) return;
-  state.pixelSource = downsample(state.pixelImage, int('resValue', 64, 4, pixelMaxRes()), $('preserveAspect').checked);
+  state.pixelSource = downsample(state.pixelImage, int('resValue', 64, 4, pixelMaxRes()), $('preserveAspect').checked, uprightRows() ? 4 : 1);
+  state.pixelSource.rowsPerPixel = uprightRows() ? 4 : 1;
   requantize();
 }
 
@@ -167,11 +188,23 @@ function requantize() {
   if (!src) return;
   const useGround = $('pixelUseGround').checked, dither = $('pixelDither').checked;
   const choice = $('pixelEnv').value, target = $('pixelTarget').value;
-  // "Auto" picks the environment whose colours (incl. its ground) reproduce the image best
-  const candidates = (choice === 'auto' ? ENVIRONMENTS : [choice]).map(env => {
-    const palette = pixelPalette(target, env, useGround);
-    return { env, palette, score: quantize(src, palette, false, Math.max(1, Math.floor(src.w * src.h / 40000))).error };
-  });
+  const style = $('uprightStyle').value;
+  if ((src.rowsPerPixel || 1) !== (uprightRows() ? 4 : 1)) { resampleImage(); return; }   // fine rows need 4× the rows
+  // "Auto" picks the environment whose colours (incl. its ground) reproduce the image best;
+  // upright pictures also try every measured sun angle
+  const sample = Math.max(1, Math.floor(src.w * src.h / (target === 'upright' ? 15000 : 40000)));
+  const candidates = [];
+  for (const env of choice === 'auto' ? ENVIRONMENTS : [choice]) {
+    if (target === 'upright') {
+      UPRIGHT_SUN_PHIS.forEach((phi, k) => {
+        const palette = uprightPalette(env, style, k);
+        candidates.push({ env, palette, phi, score: quantize(src, palette, false, sample).error });
+      });
+    } else {
+      const palette = pixelPalette(target, env, useGround);
+      candidates.push({ env, palette, score: quantize(src, palette, false, sample).error });
+    }
+  }
   const best = candidates.reduce((a, b) => b.score < a.score ? b : a);
   const { cells } = quantize(src, best.palette, dither);
 
@@ -179,10 +212,13 @@ function requantize() {
   for (const c of cells) if (c >= 0) counts.set(c, (counts.get(c) || 0) + 1);
   state.pixels = {
     w: src.w, h: src.h, cells, env: best.env, palette: best.palette, target,
-    background: target === 'preview' ? PREVIEW_COLORS.background : groundRgb(best.env),
+    style: target === 'upright' ? style : null, phi: best.phi ?? null,
+    aspect: target === 'upright' && style === 'rows' ? 0.25 : 1,   // pixel height / width
+    background: target === 'preview' ? PREVIEW_COLORS.background : target === 'upright' ? UPRIGHT_SKY : groundRgb(best.env),
     used: [...counts].sort((a, b) => b[1] - a[1]).map(([index, count]) => ({ ...best.palette[index], count })),
   };
   if (target === 'preview') planPreview();
+  scheduleCode('pixel', 0);
   showPixelView();
   showTargetOptions();
   refreshPixelStats();
@@ -218,8 +254,12 @@ function planPreview() {
   px.planReady = new Promise(res => { px.resolvePlan = res; });
   px.onPlan = info => {
     if (state.pixels !== px || px.planId !== id) return;   // a newer image / setting took over
-    if (!px.planInfo) { dbg(`Preview plan: first ${info.size} parts for ${px.planPixels} pixels (${Math.round(performance.now() - t0)} ms)`); px.resolvePlan(); }
+    const first = !px.planInfo;
+    if (first) { dbg(`Preview plan: first ${info.size} parts for ${px.planPixels} pixels (${Math.round(performance.now() - t0)} ms)`); px.resolvePlan(); }
     px.planInfo = info;
+    // keep the code in step with the plan: at once for the first and the final plan, otherwise every few seconds
+    const now = performance.now();
+    if (first || info.final || now - (px.codeAt || 0) > 2500) { px.codeAt = now; scheduleCode('pixel', 0); }
     px.optimizing = !info.final;
     if (info.final) dbg(`Preview plan: ${info.size} parts, proven minimum ${info.lb}${info.proven ? ' - optimal' : ''} (${((performance.now() - t0) / 1000).toFixed(1)} s)`, 'ok');
     refreshPixelStats();
@@ -302,7 +342,8 @@ function refreshPixelStats() {
   setStat('A', filled.toLocaleString());
   setStat('B', state.pixels.used.filter(p => p.id !== null).length);
   setStat('C', state.pixels.env);
-  setStat('D', state.pixels.target === 'preview' ? 'Map preview' : 'In game');
+  const px = state.pixels;
+  setStat('D', px.target === 'preview' ? 'Map preview' : px.target === 'game' ? 'In game' : `Upright · sun ${px.phi}° off`);
   $('pixCount').textContent = blocks === null ? '…' : blocks.toLocaleString();
   $('pixRatio').textContent = blocks ? (filled / blocks).toFixed(2) : '-';
   $('pixOptimizing').hidden = !state.pixels.optimizing;
@@ -347,7 +388,7 @@ function drawPixelPreview() {
 function fitPixelPreview() {
   const cvs = $('previewCanvas'), box = cvs.parentElement;
   if (!state.pixels || !box.clientWidth) return;
-  const pad = 36, { w, h } = state.pixels;
+  const pad = 36, { w, aspect = 1 } = state.pixels, h = state.pixels.h * aspect;   // fine rows are 4× wider than tall
   const scale = Math.max(1, Math.min((box.clientWidth - pad) / w, (box.clientHeight - pad) / h));
   cvs.style.width = Math.floor(w * scale) + 'px';
   cvs.style.height = Math.floor(h * scale) + 'px';
@@ -359,13 +400,16 @@ function fitPixelPreview() {
  * to 1024 × 1024 pixels (larger tracks get clipped); one block per pixel in the game gets heavy
  * long before that.
  */
-const PIXEL_MAX_RES = { preview: 1024, game: 256 };
-const pixelMaxRes = () => PIXEL_MAX_RES[$('pixelTarget').value] || 256;
+const PIXEL_MAX_RES = { preview: 1024, game: 256, upright: 256, uprightRows: 128 };
+const uprightRows = () => $('pixelTarget').value === 'upright' && $('uprightStyle').value === 'rows';
+const pixelMaxRes = () => PIXEL_MAX_RES[uprightRows() ? 'uprightRows' : $('pixelTarget').value] || 256;
 
 /** Show the options of the chosen target and apply its size limit; true if the size had to shrink. */
 function showTargetOptions() {
   const target = $('pixelTarget').value, max = pixelMaxRes();
   for (const el of document.querySelectorAll('.only-preview')) el.hidden = target !== 'preview';
+  for (const el of document.querySelectorAll('.only-upright')) el.hidden = target !== 'upright';
+  for (const el of document.querySelectorAll('.not-upright')) el.hidden = target === 'upright';
   $('resRange').max = max; $('resValue').max = max;
   if (+$('resValue').value > max) { $('resValue').value = $('resRange').value = max; return true; }
   return false;
@@ -382,7 +426,8 @@ function renderPixelLegend() {
     sw.style.background = cssRgb(p.rgb);
     const label = document.createElement('span');
     label.textContent = p.id === null ? 'Empty (no block)'
-      : `${BLOCK_LABELS[p.id]} · ID ${p.id}` + (p.color ? `, colour ${p.color}` : '');
+      : `${BLOCK_LABELS[p.id]} · ID ${p.id}` + (p.color ? `, colour ${p.color}` : '')
+        + (state.pixels.target === 'upright' && state.pixels.style === 'square' ? ` · ${p.axis === 4 ? 'front' : 'back'} face` : '');
     const count = document.createElement('span');
     count.className = 'legend-count';
     count.textContent = p.count.toLocaleString();
@@ -400,6 +445,7 @@ function buildPixelLines() {
   if (!state.pixels) return [];
   const ox = int('offsetX'), oy = int('offsetY'), oz = int('offsetZ');
   const { w, h, cells, palette, target } = state.pixels;
+  if (target === 'upright') return uprightLines(state.pixels, ox, oy, oz);
   if (target === 'preview') {
     // the best plan found so far; whole-block offsets keep the parts aligned with the 4 × 4-unit pixel grid
     return previewPartsToLines(previewPlan(), Math.round(ox / CS) * CS, oy, Math.round(oz / CS) * CS);
@@ -417,26 +463,78 @@ function buildPixelLines() {
   return lines;
 }
 
-async function generatePixel() {
-  if (!state.pixels) { toast('Choose an image first'); return; }
-  if (state.pixels.target === 'preview' && !state.pixels.planInfo) { log('Planning…', 'warn'); await state.pixels.planReady; }
-  const lines = buildPixelLines();
-  if (!lines.length) { toast('Nothing to build - every pixel matches the empty background'); return; }
-  log('Compressing…', 'warn');
-  dbg(`=== Pixel Generate (${state.pixels.env}) ===`);
-  try {
-    const env = ENVIRONMENTS.indexOf(state.pixels.env);
-    emitCode(await encodeTrack(lines, text('pixelTrackName', 'Pixel Art'), text('pixelAuthor', 'Builder'), env), lines);
-    refreshPixelStats();
-    toast(state.pixels.optimizing ? 'Generated with the best plan so far - still searching for fewer blocks, generate again when it finishes'
-      : 'Pixel art track generated!');
-  } catch (e) {
-    reportError(e);
+/**
+ * Track code for the current picture. Runs automatically whenever the picture or an option changes,
+ * and again as the map-preview planner finds plans with fewer blocks (see scheduleCode).
+ */
+// ── Upright pictures ───────────────────────────────
+// Where the game puts the chase camera when the car spawns on a start block at the origin, rotation 0
+// (measured): 0.47 units up, 0.83 units behind, looking along -Z, 2° down, 70° vertical field of view.
+const SPAWN_CAMERA = { up: 0.47, back: 0.83, pitchTan: 0.036, tanHalfV: Math.tan(35 * Math.PI / 180) };
+/**
+ * The part of the screen the picture should fill, as tangents of the view angle (screen centre = 0):
+ * above the car (its roof reaches about -0.17) and below the top edge, and inside the sides of a
+ * 16:10 window (wider windows just show more around it).
+ */
+const UPRIGHT_FRAME = { bottom: -0.12, top: 0.62, half: 0.92 * Math.tan(35 * Math.PI / 180) * 1.6 };
+const UPRIGHT_SKY = [150, 196, 236];   // stand-in for the sky behind the picture in the editor preview
+
+/**
+ * Upright picture as track lines: the picture stands in a vertical plane facing +Z, the start block
+ * (rotation 0, car looking -Z) sits in front of it, centred, at the distance and height that frame it.
+ * Units: a square pixel is 4 × 4, a fine row 4 wide × 1 tall. Also returns the sun byte via px.sun.
+ */
+function uprightLines(px, ox, oy, oz) {
+  const { w, h, cells, palette, style } = px;
+  const ph = style === 'rows' ? 1 : 4;                   // pixel height in units
+  const Wp = 4 * w, Hp = ph * h;
+  const F = UPRIGHT_FRAME, C = SPAWN_CAMERA;
+  // camera → picture distance: the tighter of height and width decides
+  const D = Math.max(12, Hp / (F.top - F.bottom), (Wp / 2) / F.half);
+  // centre the picture in the band (screen tangent), corrected for the camera looking slightly down
+  const centreUp = D * ((F.top + F.bottom) / 2 - C.pitchTan);
+  const camY = C.up, camZ = C.back;
+  const yb = Math.round(camY + centreUp - Hp / 2);         // picture bottom
+  const zf = Math.round(camZ - D);                         // picture front face
+  const groups = new Map();
+  for (let py = 0; py < h; py++) for (let x = 0; x < w; x++) {
+    const c = cells[py * w + x];
+    if (c < 0 || palette[c].id === null) continue;        // transparent: the sky shows through
+    const p = palette[c], r = h - 1 - py;                  // rows count from the bottom
+    if (!groups.has(c)) groups.set(c, { id: p.id, color: p.color, rot: 0, axis: style === 'rows' ? 0 : p.axis, points: [] });
+    const bx = -2 * w + 4 * x + 2;
+    const point = style === 'rows'
+      ? { x: bx, y: yb + r, z: zf - 2 }                    // flat block: cells z-2..z+1, front face at z+2
+      : { x: bx, y: yb + 4 * r + 2, z: p.axis === 4 ? zf - 1 : zf };   // tipped: one unit thick
+    groups.get(c).points.push({ x: point.x + ox, y: point.y + oy, z: point.z + oz });
   }
+  const lines = [...groups.values()];
+  if (lines.length) lines.push({ id: BLOCK.START, rot: 0, points: [{ x: ox, y: oy, z: oz }] });
+  // sun: compass angle of the face normal (+Z = 90°) turned by the chosen angle; byte = degrees / 2
+  px.sun = ((Math.round((90 + (px.phi || 0)) / 2) % 180) + 180) % 180;
+  return lines;
 }
+
+async function generatePixel() {
+  const px = state.pixels;
+  if (!px) { showNoCode('Choose an image to start'); return; }
+  if (px.target === 'preview' && !px.planInfo) { showNoCode('Planning the blocks…'); return; }   // the plan schedules the code
+  const lines = buildPixelLines();
+  if (!lines.length) { showNoCode('Nothing to build - every pixel matches the empty background'); return; }
+  dbg(`=== Pixel code (${px.env}) ===`);
+  const env = ENVIRONMENTS.indexOf(px.env);
+  emitCode(await encodeTrack(lines, text('pixelTrackName', 'Pixel Art'), text('pixelAuthor', 'Builder'), env, px.target === 'upright' ? px.sun : 0), lines);
+  if (px.target === 'preview' && px.optimizing) log(`Code ready - ${state.code.length.toLocaleString()} characters (best plan so far; updates as fewer blocks are found)`, 'ok');
+  refreshPixelStats();
+}
+CODE_MAKERS.pixel = generatePixel;
+
+// Upright pictures need measured colours (js/pixel-palette-upright.js); runs before the option cards are built.
+if (!UPRIGHT_PALETTE.Summer.length) document.querySelector('#pixelTarget option[value="upright"]')?.remove();
 
 function initPixel() {
   for (const id of ['pixelEnv', 'pixelUseGround', 'pixelDither']) $(id).addEventListener('change', requantize);
+  $('uprightStyle').addEventListener('change', () => { showTargetOptions(); resampleImage(); });
   $('pixelTarget').addEventListener('change', () => { if (showTargetOptions()) resampleImage(); else requantize(); });
   showTargetOptions();
   // a new file is processed straight away
@@ -458,4 +556,6 @@ function initPixel() {
   bindRangeOutput('pixelOptimizeSec', v => v + ' s');
   // more time: carry on from the current plan rather than starting over
   $('pixelOptimizeSec').addEventListener('change', continuePlan);
+  for (const id of ['pixelTrackName', 'pixelAuthor', 'offsetX', 'offsetY', 'offsetZ'])
+    for (const ev of ['input', 'change']) $(id).addEventListener(ev, () => scheduleCode('pixel', 400));
 }

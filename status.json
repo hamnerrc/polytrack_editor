@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-04T15:21:29Z",
+ "updated": "2026-12-04T15:28:27Z",
  "eta": "2026-12-04T16:01:29Z",
  "state": "working",
  "message": "Just shipped: the pixel-art preview scrolls instead of cutting off tall pictures, and the right-hand panel scrolls on short windows. Working on now: bigger upright paintings for players who turn fog off in PolyTrack's settings (with a warning telling you when that's needed), then a bug hunt and stress test of the whole site."

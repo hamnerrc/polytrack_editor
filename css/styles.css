@@ -181,6 +181,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 .stage {
   min-width: 0;
   min-height: 0;
+  overflow-y: auto;          /* short windows: the stage scrolls on its own, like the controls */
   display: flex;
   flex-direction: column;
   gap: .9rem;
@@ -515,8 +516,10 @@ details.sub[open] > summary { margin-bottom: .55rem; }
 .pstat.proof b::before { content: "≥ "; font-weight: 500; }
 .pstat.proof.optimal b { color: var(--success); }
 .pstat.proof.optimal b::before { content: "✓ "; }
-.pix-canvas { flex: 1 1 auto; min-height: 0; display: grid; place-items: center; padding: 1.1rem; }
-#previewCanvas { display: block; max-width: 100%; max-height: 100%; image-rendering: pixelated; image-rendering: crisp-edges; box-shadow: 0 0 0 1px var(--line), var(--shadow); }
+/* Pictures bigger than the box (at least one screen pixel per block) scroll; auto margins centre a
+   picture that fits without cutting off the top / left of one that doesn't. */
+.pix-canvas { flex: 1 1 auto; min-height: 0; display: flex; overflow: auto; padding: 1.1rem; overscroll-behavior: contain; }
+#previewCanvas { display: block; flex: none; margin: auto; image-rendering: pixelated; image-rendering: crisp-edges; box-shadow: 0 0 0 1px var(--line), var(--shadow); }
 
 /* ── Result dock ─────────────────────────────────── */
 .dock { flex: 0 0 auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); overflow: hidden; }

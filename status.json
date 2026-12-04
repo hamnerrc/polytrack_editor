@@ -1,6 +1,6 @@
 {
- "updated": "2026-12-04T16:28:42Z",
- "eta": "2026-12-04T16:54:59Z",
+ "updated": "2026-12-04T16:33:20Z",
+ "eta": "2026-12-04T17:13:20Z",
  "state": "working",
- "message": "Just shipped: upright paintings can be 2.5x bigger (up to 366 instead of 143) for players who turn fog off in PolyTrack's settings. Past 143 the slider tells you fog has to be off and matches colours for that. Also new today: the pixel-art preview scrolls instead of cutting off tall pictures. Working on now: a bug hunt and stress test of the whole site (hostile files, extreme sizes, rapid changes in every mode); fixes go out as they're found."
+ "message": "Just shipped: clearer Track Builder recipe errors (the bad piece is quoted on its own), and 'S 3' is read as S3. Earlier today: upright paintings up to size 366 with fog off, and a scrollable pixel-art preview. Stress test so far: Track Builder and KML hold up (20,000-piece random tracks, 20,000-point and 13,000 km paths, broken files). Now testing pixel art at its limits (huge, tiny, transparent and broken images, 2048-block pictures, rapid slider moves)."
 }

@@ -76,16 +76,23 @@ function parseRecipe(text) {
         const inner = group(depth + 1);
         skip();
         let times = 1;
-        if (src[pos] === 'X' || src[pos] === '*') { pos++; skip(); times = number() ?? 1; }
+        if (src[pos] === 'X' || src[pos] === '*') {
+          pos++; skip();
+          times = number();
+          if (times === null) throw new Error('Recipe: "x" after ")" needs how many times to repeat, e.g. (S2 L1)x3.');
+        }
         if (inner.length * times + out.length > MAX_PIECES) throw new Error(`Recipe is too long (more than ${MAX_PIECES.toLocaleString()} pieces).`);
         for (let i = 0; i < times; i++) out.push(...inner);
         continue;
       }
       const m = /^(ZL|ZR|[SLRUDCJ])/.exec(src.slice(pos));
-      if (!m) throw new Error(`Recipe: "${text.slice(pos, pos + 8).trim()}" is not a piece. Pieces are S, L, R, U, D, ZL, ZR, C and J.`);
+      if (!m) throw new Error(`Recipe: "${/^[^\s,;()]{1,12}/.exec(text.slice(pos))[0]}" is not a piece. Pieces are S, L, R, U, D, ZL, ZR, C and J.`);
       pos += m[0].length;
       const t = m[0], info = PIECE_INFO[t];
-      const n = number() ?? info.def;
+      const back = pos;
+      while (src[pos] === ' ') pos++;                 // "S 3" means S3
+      let n = number();
+      if (n === null) { pos = back; n = info.def; }
       if (n < 1 || n > info.max) {
         throw new Error(t === 'L' || t === 'R' ? `Recipe: ${t}${n} - turn sizes go from 1 (sharp) to 5 (very wide).`
           : `Recipe: ${t}${n} - the number must be between 1 and ${info.max}.`);

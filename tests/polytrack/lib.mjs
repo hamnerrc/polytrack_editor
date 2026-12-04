@@ -18,10 +18,11 @@ export const sleep = ms => new Promise(r => setTimeout(r, ms));
 /** Metres per PolyTrack coordinate unit (game constant partSize). */
 export const UNIT_M = 5;
 
-export async function launch() {
+export async function launch(extra = {}) {
   if (!CHROME) throw new Error('Chrome not found - set CHROME_PATH');
   fs.mkdirSync(OUT, { recursive: true });
   return puppeteer.launch({
+    ...extra,
     executablePath: CHROME, headless: 'new',
     args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist',
            '--window-size=1280,800', '--mute-audio', '--allow-file-access-from-files'],
@@ -59,7 +60,11 @@ export async function setFields(tool, fields) {
       const el = document.getElementById(id);
       if (!el) throw new Error('no field #' + id);
       if (el.type === 'checkbox') { if (el.checked !== !!v) el.click(); }
-      else { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); }
+      else {
+        el.value = v;
+        if (el.tagName === 'SELECT' && el.value !== String(v)) throw new Error(`#${id} has no option "${v}"`);   // a typo would leave it blank
+        el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
+      }
     }
   }, fields);
 }

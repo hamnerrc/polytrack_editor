@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-04T15:18:22Z",
+ "updated": "2026-12-04T15:18:25Z",
  "eta": "2026-12-04T15:43:22Z",
  "state": "working",
  "message": "Last update: upright 'painting' pixel art. Working on now: (1) the pixel-art preview scrolls instead of being cut off for tall pictures, (2) bigger upright paintings for players who turn fog off in PolyTrack's settings, with a warning telling you when that's needed, (3) a bug hunt and stress test of the whole site."

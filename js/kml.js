@@ -298,7 +298,7 @@ function redrawKML() {
 
 function drawKMLCanvas(blockPts, cps = [], useElev = false) {
   const canvas = $('kmlCanvas');
-  const { ctx, W, H } = fitCanvas(canvas, 310);
+  const { ctx, W, H } = fitCanvas(canvas);
   const dark = isDarkTheme();
   const accent = cssVar('--accent') || '#2563eb';
   const start = cssVar('--success') || '#16a34a';

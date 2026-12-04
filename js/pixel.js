@@ -11,7 +11,6 @@
 // Each image pixel is assigned the palette entry that looks closest (distance in the perceptual OKLab space), optionally with
 // Floyd–Steinberg dithering so gradients and in-between colours are approximated by block patterns.
 
-const PREVIEW_SIZE = 270;
 const ENVIRONMENTS = ['Summer', 'Winter', 'Desert'];   // index = environment byte in the track code
 const BLOCK_LABELS = { 29: 'Block', 25: 'Road', 75: 'Checkpoint', 76: 'Finish', 92: 'Start' };
 
@@ -73,29 +72,46 @@ function nearest(palette, rgb) {
 }
 
 /**
- * Map an RGBA image onto a palette.
+ * Map an RGBA image onto a palette. sample > 1 only looks at every sample-th pixel (for scoring).
  * Returns { cells: Int16Array (palette index, -1 = transparent → no block), error: mean OKLab distance }.
  */
-function quantize(src, palette, dither) {
+function quantize(src, palette, dither, sample = 1) {
   const { w, h, data } = src;
-  const buf = new Float32Array(w * h * 3);
-  for (let i = 0; i < w * h; i++) for (let k = 0; k < 3; k++) buf[i * 3 + k] = data[i * 4 + k];
+  const keys = new Int32Array(1 << 16).fill(-1), idx = new Int16Array(1 << 16), dst = new Float32Array(1 << 16);
+  const match = (r, g, b) => {
+    const key = (r << 16) | (g << 8) | b, slot = Math.imul(key, 0x9E3779B1) >>> 16;
+    if (keys[slot] !== key) {
+      const m = nearest(palette, [r, g, b]);
+      keys[slot] = key; idx[slot] = m.index; dst[slot] = m.dist;
+    }
+    return slot;
+  };
   const cells = new Int16Array(w * h);
   let error = 0, n = 0;
+  if (!dither) {
+    for (let i = 0; i < w * h; i += sample) {
+      if (data[i * 4 + 3] < 128) { cells[i] = -1; continue; }
+      const slot = match(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]);
+      cells[i] = idx[slot]; error += Math.sqrt(dst[slot]); n++;
+    }
+    return { cells, error: n ? error / n : 0 };
+  }
+  // Floyd–Steinberg: push the colour error onto the pixels still to come
+  const buf = new Float32Array(w * h * 3);
+  for (let i = 0; i < w * h; i++) { buf[i * 3] = data[i * 4]; buf[i * 3 + 1] = data[i * 4 + 1]; buf[i * 3 + 2] = data[i * 4 + 2]; }
+  const spread = (i, er, eg, eb, f) => { buf[i * 3] += er * f; buf[i * 3 + 1] += eg * f; buf[i * 3 + 2] += eb * f; };
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const i = y * w + x;
     if (data[i * 4 + 3] < 128) { cells[i] = -1; continue; }
-    const want = [0, 1, 2].map(k => clamp(buf[i * 3 + k], 0, 255));
-    const { index, dist } = nearest(palette, want);
-    cells[i] = index;
-    error += Math.sqrt(dist); n++;
-    if (!dither) continue;
-    // Floyd–Steinberg: push the colour error onto the pixels still to come
-    const got = palette[index].rgb;
-    for (const [dx, dy, f] of [[1, 0, 7 / 16], [-1, 1, 3 / 16], [0, 1, 5 / 16], [1, 1, 1 / 16]]) {
-      const xx = x + dx, yy = y + dy;
-      if (xx < 0 || xx >= w || yy >= h) continue;
-      for (let k = 0; k < 3; k++) buf[(yy * w + xx) * 3 + k] += (want[k] - got[k]) * f;
+    const r = Math.round(clamp(buf[i * 3], 0, 255)), g = Math.round(clamp(buf[i * 3 + 1], 0, 255)), b = Math.round(clamp(buf[i * 3 + 2], 0, 255));
+    const slot = match(r, g, b), index = idx[slot];
+    cells[i] = index; error += Math.sqrt(dst[slot]); n++;
+    const got = palette[index].rgb, er = r - got[0], eg = g - got[1], eb = b - got[2];
+    if (x + 1 < w) spread(i + 1, er, eg, eb, 7 / 16);
+    if (y + 1 < h) {
+      if (x > 0) spread(i + w - 1, er, eg, eb, 3 / 16);
+      spread(i + w, er, eg, eb, 5 / 16);
+      if (x + 1 < w) spread(i + w + 1, er, eg, eb, 1 / 16);
     }
   }
   return { cells, error: n ? error / n : 0 };
@@ -109,7 +125,7 @@ function downsample(img, res, keepAspect) {
     if (img.width >= img.height) th = Math.round(img.height * (res / img.width));
     else tw = Math.round(img.width * (res / img.height));
   }
-  tw = clamp(tw, 1, 256); th = clamp(th, 1, 256);
+  tw = clamp(tw, 1, pixelMaxRes()); th = clamp(th, 1, pixelMaxRes());
   const off = document.createElement('canvas');
   off.width = tw; off.height = th;
   const oc = off.getContext('2d', { willReadFrequently: true });
@@ -119,6 +135,7 @@ function downsample(img, res, keepAspect) {
   return { w: tw, h: th, data: oc.getImageData(0, 0, tw, th).data };
 }
 
+/** Load the chosen image file and colour-match it (runs automatically when a file or the size changes). */
 function processUpload() {
   const file = $('imgUpload').files[0];
   if (!file) { toast('Choose an image file first'); return; }
@@ -126,15 +143,22 @@ function processUpload() {
   const img = new Image();
   img.onload = () => {
     URL.revokeObjectURL(url);
-    state.pixelSource = downsample(img, int('resValue', 64, 4, 256), $('preserveAspect').checked);
-    requantize();
-    toast(`Preview: ${state.pixels.w}×${state.pixels.h} pixels, ${state.pixels.used.length} colours`);
+    state.pixelImage = img;
+    resampleImage();
+    toast(`${state.pixels.w} × ${state.pixels.h} blocks, ${state.pixels.used.length} colours`);
   };
   img.onerror = () => {
     URL.revokeObjectURL(url);
     reportError(new Error(`Could not load "${file.name}" as an image`));
   };
   img.src = url;
+}
+
+/** Downsample the loaded image to the chosen size and colour-match it. */
+function resampleImage() {
+  if (!state.pixelImage) return;
+  state.pixelSource = downsample(state.pixelImage, int('resValue', 64, 4, pixelMaxRes()), $('preserveAspect').checked);
+  requantize();
 }
 
 /** Re-run colour matching for the loaded image with the current options. */
@@ -146,7 +170,7 @@ function requantize() {
   // "Auto" picks the environment whose colours (incl. its ground) reproduce the image best
   const candidates = (choice === 'auto' ? ENVIRONMENTS : [choice]).map(env => {
     const palette = pixelPalette(target, env, useGround);
-    return { env, palette, score: quantize(src, palette, false).error };
+    return { env, palette, score: quantize(src, palette, false, Math.max(1, Math.floor(src.w * src.h / 40000))).error };
   });
   const best = candidates.reduce((a, b) => b.score < a.score ? b : a);
   const { cells } = quantize(src, best.palette, dither);
@@ -159,7 +183,8 @@ function requantize() {
     used: [...counts].sort((a, b) => b[1] - a[1]).map(([index, count]) => ({ ...best.palette[index], count })),
   };
   if (target === 'preview') planPreview();
-  $('pixPanel').hidden = state.mode !== 'pixel';
+  showPixelView();
+  showTargetOptions();
   refreshPixelStats();
   drawPixelPreview();
   renderPixelLegend();
@@ -179,49 +204,90 @@ function previewRanks() {
 
 /**
  * Work out the fewest parts that paint the colour-matched picture into the map preview
- * (js/pixel-cover.js). A greedy plan is ready at once; the search for a plan with fewer parts then
- * keeps running in short slices (so the page stays responsive) for the chosen number of seconds,
- * updating the block count as it improves.
+ * (js/pixel-cover.js). The planner runs in a Web Worker, so even big pictures never make the page
+ * stutter: a first plan arrives quickly, then better plans - and a tighter proof of the minimum - keep
+ * arriving for the chosen number of seconds (or until the plan is proven optimal).
+ * state.pixels.planInfo = { size, lb, proven, plan: Int32Array [shapeIndex, px, pz, ...], final }.
  */
+let coverWorker;        // undefined = not tried yet, false = unavailable (use the main thread)
+let planSeq = 0;
 function planPreview() {
-  const px = state.pixels;
-  const t0 = performance.now();
+  const px = state.pixels, id = ++planSeq, t0 = performance.now();
   const { W, H, rank } = previewRanks();
-  const planner = previewPlanner(W, H, rank);
-  Object.assign(px, { planner, planPixels: rank.reduce((n, r) => n + (r > 0), 0) });
-  dbg(`Preview plan: greedy ${planner.size()} parts for ${px.planPixels} pixels (${Math.round(performance.now() - t0)} ms)`);
-  optimizePlan();
-}
-
-/**
- * Keep improving the current plan for the chosen number of seconds, in ~30 ms slices with short pauses
- * in between so the browser can repaint and handle input.
- */
-function optimizePlan() {
-  const px = state.pixels, planner = px.planner, token = px.optimizeToken = {};
-  const budget = num('pixelOptimizeSec', 5) * 1000, start = performance.now();
-  px.optimizing = budget > 0;
-  const tick = () => {
-    if (state.pixels !== px || px.optimizeToken !== token) return;   // a newer image / setting took over
-    const before = planner.size();
-    if (performance.now() - start < budget) planner.improve(30);
-    const done = performance.now() - start >= budget;
-    if (!done) {
-      if (planner.size() !== before) refreshPixelStats();
-      setTimeout(tick, 12);
-      return;
-    }
-    px.optimizing = false;
+  Object.assign(px, { planId: id, planInfo: null, optimizing: true, planPixels: rank.reduce((n, r) => n + (r > 0), 0) });
+  px.planReady = new Promise(res => { px.resolvePlan = res; });
+  px.onPlan = info => {
+    if (state.pixels !== px || px.planId !== id) return;   // a newer image / setting took over
+    if (!px.planInfo) { dbg(`Preview plan: first ${info.size} parts for ${px.planPixels} pixels (${Math.round(performance.now() - t0)} ms)`); px.resolvePlan(); }
+    px.planInfo = info;
+    px.optimizing = !info.final;
+    if (info.final) dbg(`Preview plan: ${info.size} parts, proven minimum ${info.lb}${info.proven ? ' - optimal' : ''} (${((performance.now() - t0) / 1000).toFixed(1)} s)`, 'ok');
     refreshPixelStats();
-    dbg(`Preview plan: ${planner.size()} parts for ${px.planPixels} pixels after ${(budget / 1000).toFixed(1)} s of searching`, 'ok');
   };
-  setTimeout(tick, 0);
+  if (coverWorker === undefined) {
+    coverWorker = startCoverWorker() || false;
+    if (coverWorker) {
+      coverWorker.onmessage = e => { if (state.pixels?.planId === e.data.id) state.pixels.onPlan(e.data); };
+      coverWorker.onerror = e => {
+        // e.g. workers blocked: fall back to planning on the page
+        dbg('Planner worker failed (' + (e.message || 'error') + ') - planning on the page instead', 'warn');
+        coverWorker = false;
+        if (state.pixels?.target === 'preview') planPreview();
+      };
+    }
+  }
+  const ms = num('pixelOptimizeSec', 5) * 1000;
+  if (coverWorker) coverWorker.postMessage({ type: 'plan', id, w: W, h: H, rank, ms }, [rank.buffer]);
+  else planOnPage(px, id, W, H, rank, ms);
 }
 
-/** Number of parts the generated track will contain (excluding the start block of the in-game target). */
+/** Give the planner more time, carrying on from its current plan. */
+function continuePlan() {
+  const px = state.pixels;
+  if (!px?.planInfo || px.target !== 'preview' || px.planInfo.proven) return;
+  const ms = num('pixelOptimizeSec', 5) * 1000;
+  px.optimizing = ms > 0;
+  if (coverWorker) coverWorker.postMessage({ type: 'more', id: px.planId, ms });
+  else px.pagePlanner?.more(ms);
+  refreshPixelStats();
+}
+
+/** Main-thread fallback: the same planner in ~30 ms slices with pauses, so the page stays responsive. */
+function planOnPage(px, id, w, h, rank, ms) {
+  setTimeout(() => {
+    const planner = COVER_LIB.previewPlanner(w, h, rank);
+    let until = performance.now() + ms, running = false;
+    const report = final => {
+      const plan = planner.plan(), flat = new Int32Array(plan.length * 3);
+      plan.forEach((p, i) => { flat[3 * i] = p.shape.gi; flat[3 * i + 1] = p.px; flat[3 * i + 2] = p.pz; });
+      px.onPlan({ id, size: planner.size(), lb: planner.lowerBound(), proven: planner.proven(), plan: flat, final });
+    };
+    const tick = () => {
+      if (px.planId !== id) return;
+      const before = planner.size();
+      if (!planner.proven()) planner.improve(30);
+      const done = performance.now() >= until || planner.proven();
+      if (done) { running = false; report(true); return; }
+      if (planner.size() !== before) report(false);
+      setTimeout(tick, 12);
+    };
+    px.pagePlanner = { more(extra) { until = performance.now() + extra; if (!running) { running = true; setTimeout(tick, 0); } } };
+    report(ms <= 0 || planner.proven());
+    if (ms > 0) px.pagePlanner.more(ms);
+  }, 0);
+}
+
+/** The current plan as [{ shape, px, pz }]. */
+function previewPlan() {
+  const flat = state.pixels.planInfo.plan, out = [];
+  for (let i = 0; i < flat.length; i += 3) out.push({ shape: PREVIEW_SHAPES[flat[i]], px: flat[i + 1], pz: flat[i + 2] });
+  return out;
+}
+
+/** Number of parts the generated track will contain (excluding the start block of the in-game target); null while planning. */
 function pixelPartCount() {
-  const { cells, palette, target, planner } = state.pixels;
-  if (target === 'preview') return planner.size();
+  const { cells, palette, target, planInfo } = state.pixels;
+  if (target === 'preview') return planInfo ? planInfo.size : null;
   let blocks = 0;
   for (const c of cells) if (c >= 0 && palette[c].id !== null) blocks++;
   return blocks;
@@ -233,13 +299,22 @@ function refreshPixelStats() {
   let filled = 0;
   for (const c of cells) if (c >= 0 && palette[c].id !== null) filled++;
   const blocks = pixelPartCount();
-  setStat('A', (w * h).toLocaleString());
-  setStat('B', w);
-  setStat('C', h);
-  setStat('D', blocks.toLocaleString(), 'Blocks');
-  $('pixCount').textContent = blocks.toLocaleString();
+  setStat('A', filled.toLocaleString());
+  setStat('B', state.pixels.used.filter(p => p.id !== null).length);
+  setStat('C', state.pixels.env);
+  setStat('D', state.pixels.target === 'preview' ? 'Map preview' : 'In game');
+  $('pixCount').textContent = blocks === null ? '…' : blocks.toLocaleString();
   $('pixRatio').textContent = blocks ? (filled / blocks).toFixed(2) : '-';
   $('pixOptimizing').hidden = !state.pixels.optimizing;
+  // the proof: no plan can use fewer blocks than the lower bound
+  const info = state.pixels.target === 'preview' ? state.pixels.planInfo : null;
+  $('pixProof').hidden = !info;
+  if (info) {
+    $('pixLb').textContent = info.lb.toLocaleString();
+    $('pixLbLabel').textContent = info.proven ? 'Proven minimum - this plan is optimal'
+      : `Proven minimum - plan is within ${(100 * (info.size - info.lb) / Math.max(1, info.lb)).toFixed(1)}%`;
+    $('pixProof').classList.toggle('optimal', info.proven);
+  }
   $('pixW').textContent = w;
   $('pixH').textContent = h;
 }
@@ -247,23 +322,53 @@ function refreshPixelStats() {
 const groundRgb = env => PIXEL_PALETTE[env].find(p => p.id === null).rgb;
 const cssRgb = rgb => `rgb(${rgb.join(',')})`;
 
-/** Preview using the colours the blocks really have in the game (empty cells show the ground). */
+/**
+ * Preview using the colours the blocks really have in the game (empty cells show the ground).
+ * The canvas holds one pixel per block and is scaled up crisply (image-rendering: pixelated) to fit
+ * the stage.
+ */
 function drawPixelPreview() {
   const cvs = $('previewCanvas');
-  const ctx = cvs.getContext('2d');
-  const S = PREVIEW_SIZE;
-  if (!state.pixels) { ctx.clearRect(0, 0, S, S); return; }
+  if (!state.pixels) return;
   const { w, h, cells, palette, background } = state.pixels;
-  const scale = Math.min(S / w, S / h);
-  const x0 = (S - scale * w) / 2, y0 = (S - scale * h) / 2;
-  ctx.fillStyle = cssRgb(background);
-  ctx.fillRect(0, 0, S, S);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const c = cells[y * w + x];
-    if (c < 0) continue;
-    ctx.fillStyle = cssRgb(palette[c].rgb);
-    ctx.fillRect(Math.floor(x0 + x * scale), Math.floor(y0 + y * scale), Math.ceil(scale), Math.ceil(scale));
+  cvs.width = w; cvs.height = h;
+  const ctx = cvs.getContext('2d');
+  const img = ctx.createImageData(w, h);
+  for (let i = 0; i < w * h; i++) {
+    const rgb = cells[i] < 0 ? background : palette[cells[i]].rgb;
+    img.data.set(rgb, i * 4);
+    img.data[i * 4 + 3] = 255;
   }
+  ctx.putImageData(img, 0, 0);
+  fitPixelPreview();
+}
+
+/** Scale the preview canvas to the largest size that fits its box. */
+function fitPixelPreview() {
+  const cvs = $('previewCanvas'), box = cvs.parentElement;
+  if (!state.pixels || !box.clientWidth) return;
+  const pad = 36, { w, h } = state.pixels;
+  const scale = Math.max(1, Math.min((box.clientWidth - pad) / w, (box.clientHeight - pad) / h));
+  cvs.style.width = Math.floor(w * scale) + 'px';
+  cvs.style.height = Math.floor(h * scale) + 'px';
+}
+
+/** Options that only apply to one target (e.g. the block-saving search for the map preview). */
+/**
+ * Largest picture per target, in blocks along the longest side. The game draws map previews 1:1 up
+ * to 1024 × 1024 pixels (larger tracks get clipped); one block per pixel in the game gets heavy
+ * long before that.
+ */
+const PIXEL_MAX_RES = { preview: 1024, game: 256 };
+const pixelMaxRes = () => PIXEL_MAX_RES[$('pixelTarget').value] || 256;
+
+/** Show the options of the chosen target and apply its size limit; true if the size had to shrink. */
+function showTargetOptions() {
+  const target = $('pixelTarget').value, max = pixelMaxRes();
+  for (const el of document.querySelectorAll('.only-preview')) el.hidden = target !== 'preview';
+  $('resRange').max = max; $('resValue').max = max;
+  if (+$('resValue').value > max) { $('resValue').value = $('resRange').value = max; return true; }
+  return false;
 }
 
 function renderPixelLegend() {
@@ -297,7 +402,7 @@ function buildPixelLines() {
   const { w, h, cells, palette, target } = state.pixels;
   if (target === 'preview') {
     // the best plan found so far; whole-block offsets keep the parts aligned with the 4 × 4-unit pixel grid
-    return previewPartsToLines(state.pixels.planner.plan(), Math.round(ox / CS) * CS, oy, Math.round(oz / CS) * CS);
+    return previewPartsToLines(previewPlan(), Math.round(ox / CS) * CS, oy, Math.round(oz / CS) * CS);
   }
   const groups = new Map();
   for (let py = 0; py < h; py++) for (let px = 0; px < w; px++) {
@@ -313,7 +418,8 @@ function buildPixelLines() {
 }
 
 async function generatePixel() {
-  if (!state.pixels) { toast('Preview an image first (Step 1)'); return; }
+  if (!state.pixels) { toast('Choose an image first'); return; }
+  if (state.pixels.target === 'preview' && !state.pixels.planInfo) { log('Planning…', 'warn'); await state.pixels.planReady; }
   const lines = buildPixelLines();
   if (!lines.length) { toast('Nothing to build - every pixel matches the empty background'); return; }
   log('Compressing…', 'warn');
@@ -330,11 +436,26 @@ async function generatePixel() {
 }
 
 function initPixel() {
-  for (const id of ['pixelTarget', 'pixelEnv', 'pixelUseGround', 'pixelDither']) $(id).addEventListener('change', requantize);
-  // more time: carry on from the current plan rather than starting over
-  $('pixelOptimizeSec').addEventListener('change', () => {
-    if (state.pixels?.target !== 'preview') return;
-    optimizePlan();
-    refreshPixelStats();
+  for (const id of ['pixelEnv', 'pixelUseGround', 'pixelDither']) $(id).addEventListener('change', requantize);
+  $('pixelTarget').addEventListener('change', () => { if (showTargetOptions()) resampleImage(); else requantize(); });
+  showTargetOptions();
+  // a new file is processed straight away
+  const drop = $('imgDrop');
+  $('imgUpload').addEventListener('change', () => {
+    const file = $('imgUpload').files[0];
+    drop.classList.toggle('has-file', !!file);
+    $('imgName').innerHTML = file ? '<b></b>' : '<b>Drop an image</b> or click to choose';
+    if (file) { $('imgName').firstChild.textContent = file.name; processUpload(); }
   });
+  drop.addEventListener('dragover', () => drop.classList.add('over'));
+  for (const ev of ['dragleave', 'drop']) drop.addEventListener(ev, () => drop.classList.remove('over'));
+  // size: slider and number box stay in step; re-sample shortly after the last change
+  let resTimer;
+  const resChanged = () => { clearTimeout(resTimer); resTimer = setTimeout(resampleImage, 120); };
+  $('resRange').addEventListener('input', () => { $('resValue').value = $('resRange').value; resChanged(); });
+  $('resValue').addEventListener('change', () => { $('resRange').value = $('resValue').value; resChanged(); });
+  $('preserveAspect').addEventListener('change', resampleImage);
+  bindRangeOutput('pixelOptimizeSec', v => v + ' s');
+  // more time: carry on from the current plan rather than starting over
+  $('pixelOptimizeSec').addEventListener('change', continuePlan);
 }

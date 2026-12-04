@@ -3,168 +3,174 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="theme-color" content="#111827">
+<meta name="theme-color" content="#0b0e14">
 <title>PolyTrack Studio</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23ff7a2f'/%3E%3Cpath d='M8 23V9h8.5a4.5 4.5 0 0 1 0 9H12' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="css/styles.css">
 </head>
 <body>
 
-<!-- TOPBAR -->
+<!-- ═══ TOP BAR ═══ -->
 <header class="topbar">
-  <div class="logo">
-    <div class="logo-mark">PT</div>
-    <div><div class="logo-txt">Poly<span>Track</span></div><div class="logo-sub">Track Builder</div></div>
+  <div class="brand">
+    <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8"/><path d="M8 23V9h8.5a4.5 4.5 0 0 1 0 9H12"/></svg>
+    <span class="brand-name">PolyTrack <b>Studio</b></span>
   </div>
+  <nav class="modes" aria-label="Mode">
+    <button type="button" class="mode on" id="tab-kml" onclick="switchMode('kml')">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>
+      <span>KML Circuit</span>
+    </button>
+    <button type="button" class="mode" id="tab-build" onclick="switchMode('build')">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V9a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v1"/><path d="M20 14v5"/><path d="M8 19v-9a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v9"/></svg>
+      <span>Track Builder</span>
+    </button>
+    <button type="button" class="mode" id="tab-pixel" onclick="switchMode('pixel')">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1" class="fill"/></svg>
+      <span>Pixel Art</span>
+    </button>
+  </nav>
   <div class="topbar-r">
-    <div id="topInfo">SELECT A MODE TO BEGIN</div>
-    <button type="button" class="theme-toggle" id="themeBtn" onclick="toggleTheme()" title="Toggle light / dark">☀️</button>
+    <div class="upd" id="upd" hidden>
+      <button type="button" class="upd-btn" id="updBtn" aria-expanded="false" aria-controls="updPop" title="When will this site be updated next?">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><circle class="fill" cx="12" cy="7.6" r=".6"/></svg>
+        <span id="updShort">-</span>
+      </button>
+      <div class="upd-pop" id="updPop" role="dialog" aria-label="Next site update" hidden>
+        <div class="upd-title">Next update to this site</div>
+        <div class="upd-eta" id="updEta">-</div>
+        <div class="upd-msg" id="updMsg"></div>
+        <div class="upd-foot" id="updFoot"></div>
+      </div>
+    </div>
+    <button type="button" class="icon-btn" id="themeBtn" onclick="toggleTheme()" title="Toggle light / dark" aria-label="Toggle light / dark theme"></button>
   </div>
 </header>
 
-<!-- MODE TABS -->
-<nav class="tabs">
-  <button type="button" class="tab on" id="tab-kml" onclick="switchMode('kml')">KML Circuit <span class="pill">1:1 scale</span></button>
-  <button type="button" class="tab" id="tab-build" onclick="switchMode('build')">Track Builder <span class="pill">pieces</span></button>
-  <button type="button" class="tab" id="tab-pixel" onclick="switchMode('pixel')">Pixel Art</button>
-</nav>
+<div class="app">
 
-<!-- WORKSPACE -->
-<div class="workspace">
-<aside class="sidebar">
+<!-- ═══ CONTROLS ═══ -->
+<aside class="controls">
 
-<!-- ════ KML SIDEBAR ════ -->
+<!-- ──── KML ──── -->
 <div id="sb-kml">
+  <section class="sec">
+    <h2 class="sec-hd"><span class="sec-n">1</span>Your path</h2>
+    <p class="hint">Draw a path along a road in <b>Google Earth</b>, then <b>right-click → Save Place As → KML</b>. Real-world scale: 1 block = 20 × 20 m.</p>
+    <div class="drop" id="dropZone">
+      <input type="file" id="fileInput" accept=".kml,.xml" aria-label="KML file">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+      <div><b>Drop a .kml file</b> or click to choose</div>
+    </div>
+    <details class="sub">
+      <summary>…or paste the KML text</summary>
+      <textarea id="kmlInput" placeholder="&lt;?xml version=&quot;1.0&quot; ..." spellcheck="false" aria-label="KML text"></textarea>
+    </details>
+  </section>
 
-  <div class="step">
-    <div class="step-hd"><div class="step-num">1</div><div class="step-lbl">Load your KML path</div></div>
-    <div class="info">
-      In <b>Google Earth</b>, draw a path along a road, then <b>right-click → Save Place As → KML</b>.<br>
-      <b>1 block = 20 × 20 m</b> - exact real-world scale.
+  <section class="sec">
+    <h2 class="sec-hd"><span class="sec-n">2</span>Road</h2>
+    <div class="grid2">
+      <label class="field"><span>Road width <em>blocks</em></span><input type="number" id="roadWidth" value="1" min="1" max="10"></label>
+      <label class="field"><span>Checkpoint at turns over <em>°</em></span><input type="number" id="turnAngle" value="30" min="5" max="90"></label>
     </div>
-    <div class="field">
-      <label for="kmlInput">Paste KML content</label>
-      <textarea id="kmlInput" placeholder="&lt;?xml version=&quot;1.0&quot; ...&#10;Paste the full KML file text here." spellcheck="false"></textarea>
-    </div>
-    <div class="drop-zone" id="dropZone">
-      <input type="file" id="fileInput" accept=".kml,.xml">
-      <div class="upload-icon">Upload</div>
-      <div>Or drop a .kml file here</div>
-    </div>
-  </div>
-
-  <div class="step">
-    <div class="step-hd"><div class="step-num">2</div><div class="step-lbl">Road settings</div></div>
-    <div class="g2">
-      <div class="field"><label for="originX">Origin X (blocks)</label><input type="number" id="originX" value="0"></div>
-      <div class="field"><label for="originZ">Origin Z (blocks)</label><input type="number" id="originZ" value="0"></div>
-    </div>
-    <div class="g2">
-      <div class="field"><label for="originY">Base height Y</label><input type="number" id="originY" value="0"></div>
-      <div class="field"><label for="roadWidth">Road width (blocks)</label><input type="number" id="roadWidth" value="1" min="1" max="10"></div>
-    </div>
-  </div>
-
-  <div class="step">
-    <div class="step-hd"><div class="step-num">3</div><div class="step-lbl">Path options</div></div>
-    <div class="field">
-      <label for="turnAngle">Checkpoint turn angle (degrees)</label>
-      <input type="number" id="turnAngle" value="30" min="5" max="90">
-    </div>
-    <div class="tog-row">
-      <label for="useElevation">Use real elevation (Y axis)</label>
-      <input type="checkbox" id="useElevation">
-    </div>
-    <div class="muted-note" id="elevNote" hidden>Queries <b>open-elevation.com</b> for real terrain altitude at each path point. Requires internet. Ramps (block IDs 145 + 146) are placed on slopes - each ramp is 80 m long and climbs 20 m, so height is rounded to 20 m steps.</div>
-  </div>
-
-  <div class="step">
-    <div class="step-hd"><div class="step-num">4</div><div class="step-lbl">Name &amp; generate</div></div>
-    <div class="field"><label for="kmlTrackName">Track name</label><input type="text" id="kmlTrackName" value="My Circuit" maxlength="50"></div>
-    <div class="field"><label for="kmlAuthor">Author</label><input type="text" id="kmlAuthor" value="Builder" maxlength="50"></div>
-    <button type="button" class="btn btn-acc cta" id="kmlBtn" onclick="generateKML()">Generate Circuit Code</button>
-  </div>
-
-</div><!-- /sb-kml -->
-
-<!-- ════ TRACK BUILDER SIDEBAR ════ -->
-<div id="sb-build" hidden>
-
-  <div class="step">
-    <div class="step-hd"><div class="step-num">1</div><div class="step-lbl">Road type</div></div>
-    <div class="field">
-      <label for="buildStyle">Road</label>
-      <select id="buildStyle">
-        <option value="road">Race track - barriers and smooth curves</option>
-        <option value="plane">Open platform - flat blocks, any width</option>
-      </select>
-    </div>
-    <div class="g2">
-      <div class="field" id="buildWidthField" hidden><label for="buildWidth">Width (blocks)</label><input type="number" id="buildWidth" value="2" min="1" max="12"></div>
-      <div class="field"><label for="buildEnv">Scenery</label>
-        <select id="buildEnv"><option value="0">Summer</option><option value="1">Winter</option><option value="2">Desert</option></select>
+    <label class="switch-row"><span>Real elevation<small>Hills from open-elevation.com</small></span><input type="checkbox" class="switch" id="useElevation"></label>
+    <p class="hint" id="elevNote" hidden>Heights are looked up online for every point and rounded to 20 m steps; slopes use ramp blocks (80 m long, 20 m rise).</p>
+    <details class="sub">
+      <summary>Position in the world</summary>
+      <div class="grid3">
+        <label class="field"><span>Origin X</span><input type="number" id="originX" value="0"></label>
+        <label class="field"><span>Origin Z</span><input type="number" id="originZ" value="0"></label>
+        <label class="field"><span>Height Y</span><input type="number" id="originY" value="0"></label>
       </div>
-      <div class="field"><label for="buildCpEvery" title="A checkpoint is put on a straight block about this often. 0 = only where you add one yourself.">Checkpoint every … blocks</label><input type="number" id="buildCpEvery" value="30" min="0" max="10000"></div>
-    </div>
-    <label class="chk"><input type="checkbox" id="buildFinish" checked> Put the finish gate at the end</label>
-  </div>
+    </details>
+  </section>
 
-  <div class="step">
-    <div class="step-hd"><div class="step-num">2</div><div class="step-lbl">Lay the track</div></div>
-    <div class="info">Pieces join on to the end of the track, like a toy train set - the start is already there. The map on the right shows the result. <b>1 block = 20 m.</b></div>
-    <div class="piece-row">
-      <button type="button" class="btn btn-ghost piece" onclick="addPiece('S')"><span class="pi">↑</span>Straight</button>
-      <label class="piece-n">length <input type="number" id="pcLen" value="5" min="1" max="2000"></label>
+  <section class="sec">
+    <h2 class="sec-hd"><span class="sec-n">3</span>Export</h2>
+    <div class="grid2">
+      <label class="field"><span>Track name</span><input type="text" id="kmlTrackName" value="My Circuit" maxlength="50"></label>
+      <label class="field"><span>Author</span><input type="text" id="kmlAuthor" value="Builder" maxlength="50"></label>
     </div>
-    <div class="piece-row">
-      <button type="button" class="btn btn-ghost piece" onclick="addPiece('L')"><span class="pi">↰</span>Left</button>
-      <button type="button" class="btn btn-ghost piece" onclick="addPiece('R')"><span class="pi">↱</span>Right</button>
-      <label class="piece-n">curve
-        <select id="pcTurn">
-          <option value="1">Sharp</option><option value="2" selected>Tight</option><option value="3">Medium</option><option value="4">Wide</option><option value="5">Very wide</option>
-        </select>
-      </label>
+    <button type="button" class="btn btn-primary btn-block" id="kmlBtn" onclick="generateKML()">Generate Circuit Code</button>
+  </section>
+</div>
+
+<!-- ──── TRACK BUILDER ──── -->
+<div id="sb-build" hidden>
+  <section class="sec">
+    <h2 class="sec-hd"><span class="sec-n">1</span>Road</h2>
+    <label class="field"><span>Type</span>
+      <select id="buildStyle" class="seg-src">
+        <option value="road">Race track</option>
+        <option value="plane">Open platform</option>
+      </select>
+    </label>
+    <div class="grid2">
+      <label class="field" id="buildWidthField" hidden><span>Width <em>blocks</em></span><input type="number" id="buildWidth" value="2" min="1" max="12"></label>
+      <label class="field"><span>Checkpoint every <em>blocks</em></span><input type="number" id="buildCpEvery" value="30" min="0" max="10000" title="A checkpoint is put on a straight block about this often. 0 = only where you add one yourself."></label>
     </div>
-    <div class="piece-row">
-      <button type="button" class="btn btn-ghost piece" onclick="addPiece('U')"><span class="pi">⤴</span>Hill up</button>
-      <button type="button" class="btn btn-ghost piece" onclick="addPiece('D')"><span class="pi">⤵</span>Hill down</button>
-      <label class="piece-n">levels <input type="number" id="pcHill" value="1" min="1" max="100"></label>
-    </div>
-    <div class="piece-row">
-      <button type="button" class="btn btn-ghost piece" onclick="addPiece('ZL')"><span class="pi">⤺</span>S-bend left</button>
-      <button type="button" class="btn btn-ghost piece" onclick="addPiece('ZR')"><span class="pi">⤻</span>S-bend right</button>
-    </div>
-    <div class="piece-row">
-      <button type="button" class="btn btn-ghost piece" onclick="addPiece('C')"><span class="pi">⚑</span>Checkpoint</button>
-      <button type="button" class="btn btn-ghost piece" onclick="addPiece('J')"><span class="pi">⋯</span>Gap</button>
-      <label class="piece-n">gap <input type="number" id="pcGap" value="1" min="1" max="50"></label>
+    <label class="field"><span>Scenery</span>
+      <select id="buildEnv" class="seg-src"><option value="0">Summer</option><option value="1">Winter</option><option value="2">Desert</option></select>
+    </label>
+    <label class="switch-row"><span>Finish gate at the end</span><input type="checkbox" class="switch" id="buildFinish" checked></label>
+  </section>
+
+  <section class="sec">
+    <h2 class="sec-hd"><span class="sec-n">2</span>Lay the track</h2>
+    <p class="hint">Pieces join on to the end, like a train set. Or click the map and use the keyboard.</p>
+    <div class="tools">
+      <div class="tool-row">
+        <button type="button" class="tool" onclick="addPiece('S')"><span class="ti">↑</span>Straight</button>
+        <label class="tool-opt">length<input type="number" id="pcLen" value="5" min="1" max="2000"></label>
+      </div>
+      <div class="tool-row">
+        <button type="button" class="tool" onclick="addPiece('L')"><span class="ti">↰</span>Left</button>
+        <button type="button" class="tool" onclick="addPiece('R')"><span class="ti">↱</span>Right</button>
+        <label class="tool-opt">curve
+          <select id="pcTurn"><option value="1">Sharp</option><option value="2" selected>Tight</option><option value="3">Medium</option><option value="4">Wide</option><option value="5">Very wide</option></select>
+        </label>
+      </div>
+      <div class="tool-row">
+        <button type="button" class="tool" onclick="addPiece('U')"><span class="ti">⤴</span>Hill up</button>
+        <button type="button" class="tool" onclick="addPiece('D')"><span class="ti">⤵</span>Hill down</button>
+        <label class="tool-opt">levels<input type="number" id="pcHill" value="1" min="1" max="100"></label>
+      </div>
+      <div class="tool-row">
+        <button type="button" class="tool" onclick="addPiece('ZL')"><span class="ti">⤺</span>S-bend left</button>
+        <button type="button" class="tool" onclick="addPiece('ZR')"><span class="ti">⤻</span>S-bend right</button>
+      </div>
+      <div class="tool-row">
+        <button type="button" class="tool" onclick="addPiece('C')"><span class="ti">⚑</span>Checkpoint</button>
+        <button type="button" class="tool" onclick="addPiece('J')"><span class="ti">⋯</span>Gap</button>
+        <label class="tool-opt">blocks<input type="number" id="pcGap" value="1" min="1" max="50"></label>
+      </div>
     </div>
     <div class="btn-row">
-      <button type="button" class="btn btn-ghost btn-sm" onclick="undoPiece()">↶ Undo</button>
-      <button type="button" class="btn btn-del btn-sm" onclick="clearTrack()">Clear track</button>
+      <button type="button" class="btn btn-sm" onclick="undoPiece()">↶ Undo</button>
+      <button type="button" class="btn btn-sm btn-danger" onclick="clearTrack()">Clear track</button>
     </div>
-    <div class="muted-note">One hill level is 20 m up over 4 blocks. A road one level up can cross over the road below.</div>
-  </div>
+    <p class="hint">One hill level climbs 20 m over 4 blocks; a road one level up can cross over the road below.</p>
+  </section>
 
-  <div class="step">
-    <div class="step-hd"><div class="step-num">3</div><div class="step-lbl">Random track</div></div>
-    <div class="info">Invents a whole track that never runs into itself. Use it as it is, or as a starting point.</div>
-    <div class="g2">
-      <div class="field"><label for="rndLen">Length (blocks)</label><input type="number" id="rndLen" value="300" min="10" max="20000"></div>
-      <div class="field"><label for="rndSeed">Seed (empty = new)</label><input type="number" id="rndSeed" placeholder="random"></div>
+  <section class="sec">
+    <h2 class="sec-hd"><span class="sec-n">3</span>Random track</h2>
+    <div class="grid2">
+      <label class="field"><span>Length <em>blocks</em></span><input type="number" id="rndLen" value="300" min="10" max="20000"></label>
+      <label class="field"><span>Seed</span><input type="number" id="rndSeed" placeholder="random"></label>
     </div>
-    <div class="field range-row"><label for="rndCurves">Curves</label><input type="range" id="rndCurves" min="0" max="100" value="50"><span id="rndCurvesVal"></span></div>
-    <div class="field range-row"><label for="rndHills">Hills</label><input type="range" id="rndHills" min="0" max="100" value="30"><span id="rndHillsVal"></span></div>
+    <label class="slider"><span>Curves</span><input type="range" id="rndCurves" min="0" max="100" value="50"><output id="rndCurvesVal"></output></label>
+    <label class="slider"><span>Hills</span><input type="range" id="rndHills" min="0" max="100" value="30"><output id="rndHillsVal"></output></label>
     <div class="btn-row">
-      <button type="button" class="btn btn-acc btn-sm" onclick="randomTrack(false)">New random track</button>
-      <button type="button" class="btn btn-ghost btn-sm" onclick="randomTrack(true)">Add to the end</button>
+      <button type="button" class="btn btn-sm btn-accent" onclick="randomTrack(false)">New random track</button>
+      <button type="button" class="btn btn-sm" onclick="randomTrack(true)">Add to the end</button>
     </div>
-    <div class="muted-note" id="rndSeedUsed"></div>
-  </div>
+    <p class="hint" id="rndSeedUsed"></p>
+  </section>
 
-  <div class="step">
-    <div class="step-hd"><div class="step-num">4</div><div class="step-lbl">Track recipe</div></div>
-    <div class="field">
-      <label for="buildExample">Start from an example</label>
+  <section class="sec">
+    <h2 class="sec-hd"><span class="sec-n">4</span>Recipe</h2>
+    <label class="field"><span>Start from an example</span>
       <select id="buildExample">
         <option value="">Choose…</option>
         <option value="grandprix">Grand prix - mixed curves and a hill</option>
@@ -173,186 +179,185 @@
         <option value="slalom">Slalom - S-bends</option>
         <option value="coaster">Roller coaster - hills</option>
       </select>
-    </div>
-    <div class="field">
-      <label for="buildRecipe">Your track, as text (you can edit it)</label>
-      <textarea id="buildRecipe" class="recipe" spellcheck="false" placeholder="Empty - use the buttons above, or type e.g.  S10 R3 U1 S5 D1 L2 S8"></textarea>
-    </div>
+    </label>
+    <label class="field"><span>Your track as text <em>editable</em></span>
+      <textarea id="buildRecipe" class="mono" spellcheck="false" placeholder="e.g.  S10 R3 U1 S5 D1 L2 S8"></textarea>
+    </label>
     <div class="build-msg" id="buildMsg"></div>
-    <div class="piece-row" style="margin-top:.55rem">
-      <button type="button" class="btn btn-ghost btn-sm" onclick="repeatTrack()">Repeat the whole track</button>
-      <label class="piece-n">× <input type="number" id="repeatTimes" value="2" min="2" max="500"></label>
+    <div class="btn-row">
+      <button type="button" class="btn btn-sm" onclick="repeatTrack()">Repeat the whole track</button>
+      <label class="tool-opt">×<input type="number" id="repeatTimes" value="2" min="2" max="500"></label>
     </div>
-    <div class="muted-note">
-      <b>S5</b> straight, 5 blocks · <b>L2</b> / <b>R2</b> left / right turn, size 1 (sharp) to 5 (very wide) · <b>U2</b> / <b>D2</b> hill up / down 2 levels ·
-      <b>ZL</b> / <b>ZR</b> S-bend · <b>C</b> checkpoint · <b>J2</b> gap of 2 blocks · <b>( S4 R2 )x4</b> repeats what is in the brackets.
-    </div>
-  </div>
-
-  <div class="step">
-    <details class="more">
-      <summary><div class="step-num">+</div><div class="step-lbl">Extra blocks, by name (optional)</div></summary>
-      <div class="info" style="margin-top:.7rem">Place any of the game's blocks - scenery, walls, pillars, signs. Positions are counted in blocks from the start; move the pointer over the map to read them off.</div>
-      <div class="field"><label for="exBlock">Block</label><select id="exBlock"></select></div>
-      <div class="field"><label>Position - blocks east · blocks north · height</label>
-        <div class="g3"><input type="number" id="exE" value="3" aria-label="Blocks east"><input type="number" id="exN" value="0" aria-label="Blocks north"><input type="number" id="exY" value="0" aria-label="Height"></div>
-      </div>
-      <div class="field"><label>How many - east · north · stacked up</label>
-        <div class="g3"><input type="number" id="exCountE" value="1" min="1" max="500" aria-label="Count east"><input type="number" id="exCountN" value="1" min="1" max="500" aria-label="Count north"><input type="number" id="exCountY" value="1" min="1" max="200" aria-label="Count up"></div>
-      </div>
-      <div class="field"><label for="exRot">Facing</label>
-        <select id="exRot"><option value="0">North</option><option value="3">East</option><option value="2">South</option><option value="1">West</option></select>
-      </div>
-      <button type="button" class="btn btn-ghost btn-full" onclick="addExtra()">+ Add blocks</button>
-      <div class="lines-list" id="extrasList" style="margin-top:.55rem"></div>
+    <details class="sub">
+      <summary>Recipe syntax</summary>
+      <p class="hint"><code>S5</code> straight 5 · <code>L2</code> / <code>R2</code> turn, size 1 (sharp) – 5 (very wide) · <code>U2</code> / <code>D2</code> hill up / down 2 levels · <code>ZL</code> / <code>ZR</code> S-bend · <code>C</code> checkpoint · <code>J2</code> gap of 2 · <code>( S4 R2 )x4</code> repeat</p>
     </details>
-  </div>
+  </section>
 
-  <div class="step">
-    <div class="step-hd"><div class="step-num">5</div><div class="step-lbl">Name &amp; generate</div></div>
-    <div class="field"><label for="buildTrackName">Track name</label><input type="text" id="buildTrackName" value="My Track" maxlength="50"></div>
-    <div class="field"><label for="buildAuthor">Author</label><input type="text" id="buildAuthor" value="Builder" maxlength="50"></div>
-    <button type="button" class="btn btn-acc cta" onclick="generateBuild()">Generate Track Code</button>
-  </div>
+  <section class="sec">
+    <details class="sec-fold">
+      <summary class="sec-hd"><span class="sec-n">+</span>Extra blocks by name</summary>
+      <p class="hint">Place any game block - scenery, walls, pillars, signs. Positions count blocks from the start; hover the map to read them off.</p>
+      <label class="field"><span>Block</span><select id="exBlock"></select></label>
+      <div class="grid3">
+        <label class="field"><span>East</span><input type="number" id="exE" value="3"></label>
+        <label class="field"><span>North</span><input type="number" id="exN" value="0"></label>
+        <label class="field"><span>Height</span><input type="number" id="exY" value="0"></label>
+      </div>
+      <div class="grid3">
+        <label class="field"><span>× east</span><input type="number" id="exCountE" value="1" min="1" max="500"></label>
+        <label class="field"><span>× north</span><input type="number" id="exCountN" value="1" min="1" max="500"></label>
+        <label class="field"><span>× up</span><input type="number" id="exCountY" value="1" min="1" max="200"></label>
+      </div>
+      <label class="field"><span>Facing</span>
+        <select id="exRot" class="seg-src"><option value="0">North</option><option value="3">East</option><option value="2">South</option><option value="1">West</option></select>
+      </label>
+      <button type="button" class="btn btn-block" onclick="addExtra()">+ Add blocks</button>
+      <div class="list" id="extrasList"></div>
+    </details>
+  </section>
 
-</div><!-- /sb-build -->
+  <section class="sec">
+    <h2 class="sec-hd"><span class="sec-n">5</span>Export</h2>
+    <div class="grid2">
+      <label class="field"><span>Track name</span><input type="text" id="buildTrackName" value="My Track" maxlength="50"></label>
+      <label class="field"><span>Author</span><input type="text" id="buildAuthor" value="Builder" maxlength="50"></label>
+    </div>
+    <button type="button" class="btn btn-primary btn-block" onclick="generateBuild()">Generate Track Code</button>
+  </section>
+</div>
 
-<!-- ════ PIXEL SIDEBAR ════ -->
+<!-- ──── PIXEL ART ──── -->
 <div id="sb-pixel" hidden>
+  <section class="sec">
+    <h2 class="sec-hd"><span class="sec-n">1</span>Image</h2>
+    <div class="drop" id="imgDrop">
+      <input type="file" id="imgUpload" accept="image/*" aria-label="Image file">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>
+      <div id="imgName"><b>Drop an image</b> or click to choose</div>
+    </div>
+    <label class="slider"><span>Size</span><input type="range" id="resRange" min="8" max="256" value="64"><input type="number" id="resValue" value="64" min="4" max="256" aria-label="Resolution in blocks"></label>
+    <p class="hint">Blocks along the longest side - one block per pixel.</p>
+    <label class="switch-row"><span>Keep aspect ratio</span><input type="checkbox" class="switch" id="preserveAspect" checked></label>
+  </section>
 
-  <div class="step">
-    <div class="step-hd"><div class="step-num">1</div><div class="step-lbl">Upload an image</div></div>
-    <div class="info">In the <b>in-game view</b> each pixel becomes one block. For the <b>map preview</b> the game paints a pixel wherever any part of a block touches it, so large (and tipped-over) parts are used to paint many pixels at once - usually several times fewer blocks. Colours are matched to what PolyTrack really shows: either its <b>map preview</b> (white / yellow / blue / red on dark blue) or the <b>in-game view</b> (16 block colours). Transparent pixels are left empty.</div>
-    <div class="field"><label for="imgUpload">Image file (PNG / JPEG / GIF)</label><input type="file" id="imgUpload" accept="image/*"></div>
-    <div class="field"><label for="resValue">Resolution (longest side, in blocks)</label><input type="number" id="resValue" value="64" min="4" max="256"></div>
-    <label class="chk"><input type="checkbox" id="preserveAspect" checked> Preserve aspect ratio</label>
-    <button type="button" class="btn btn-acc btn-full" onclick="processUpload()" style="margin-top:.55rem">Preview Image →</button>
-  </div>
+  <section class="sec">
+    <h2 class="sec-hd"><span class="sec-n">2</span>Where it's seen</h2>
+    <select id="pixelTarget" class="seg-src seg-cards" aria-label="Where the picture is seen">
+      <option value="preview" data-desc="Track page thumbnail · 5 colours · fewest blocks">Map preview</option>
+      <option value="game" data-desc="Flat on the ground · 16 colours">In game</option>
+    </select>
+    <div class="only-preview">
+      <label class="slider"><span>Search</span><input type="range" id="pixelOptimizeSec" min="0" max="60" value="5" step="1"><output id="pixelOptimizeSecVal"></output></label>
+      <p class="hint">How long to look for a plan with even fewer blocks (runs in the background; stops early once the plan is proven optimal).</p>
+    </div>
+  </section>
 
-  <div class="step">
-    <div class="step-hd"><div class="step-num">2</div><div class="step-lbl">Colours</div></div>
-    <div class="field">
-      <label for="pixelTarget">Where will the picture be seen?</label>
-      <select id="pixelTarget">
-        <option value="preview">Map preview - on the track's page (5 colours)</option>
-        <option value="game">In the game - driving view (16 colours)</option>
+  <section class="sec">
+    <h2 class="sec-hd"><span class="sec-n">3</span>Colours</h2>
+    <label class="field"><span>Environment</span>
+      <select id="pixelEnv" class="seg-src">
+        <option value="auto">Auto</option>
+        <option value="Summer">Summer</option>
+        <option value="Winter">Winter</option>
+        <option value="Desert">Desert</option>
       </select>
+    </label>
+    <label class="switch-row"><span>Empty space as a colour<small>Leave pixels that match the ground empty</small></span><input type="checkbox" class="switch" id="pixelUseGround" checked></label>
+    <label class="switch-row"><span>Dithering<small>Blend colours with patterns (more blocks)</small></span><input type="checkbox" class="switch" id="pixelDither" checked></label>
+    <p class="hint" id="pixelEnvInfo">Choose an image to see which colours it uses.</p>
+    <div class="legend" id="pixelLegend"></div>
+  </section>
+
+  <section class="sec">
+    <details class="sec-fold">
+      <summary class="sec-hd"><span class="sec-n">+</span>Position in the world</summary>
+      <div class="grid3">
+        <label class="field"><span>X</span><input type="number" id="offsetX" value="0"></label>
+        <label class="field"><span>Y</span><input type="number" id="offsetY" value="0"></label>
+        <label class="field"><span>Z</span><input type="number" id="offsetZ" value="0"></label>
+      </div>
+      <p class="hint">In game units (1 block = 4 units).</p>
+    </details>
+  </section>
+
+  <section class="sec">
+    <h2 class="sec-hd"><span class="sec-n">4</span>Export</h2>
+    <div class="grid2">
+      <label class="field"><span>Track name</span><input type="text" id="pixelTrackName" value="Pixel Art" maxlength="50"></label>
+      <label class="field"><span>Author</span><input type="text" id="pixelAuthor" value="Builder" maxlength="50"></label>
     </div>
-    <div class="field">
-      <label for="pixelEnv">Environment (sets the base / ground colour)</label>
-      <select id="pixelEnv">
-        <option value="auto">Auto - best match for this image</option>
-        <option value="Summer">Summer - white preview, green grass</option>
-        <option value="Winter">Winter - light blue preview, white snow</option>
-        <option value="Desert">Desert - sand</option>
-      </select>
+    <button type="button" class="btn btn-primary btn-block" onclick="generatePixel()">Generate Pixel Track</button>
+  </section>
+</div>
+</aside>
+
+<!-- ═══ STAGE ═══ -->
+<main class="stage">
+  <div class="stage-head">
+    <p class="stage-title" id="topInfo"></p>
+    <div class="chips">
+      <div class="chip"><b id="sA">-</b><span id="slA">-</span></div>
+      <div class="chip"><b id="sB">-</b><span id="slB">-</span></div>
+      <div class="chip"><b id="sC">-</b><span id="slC">-</span></div>
+      <div class="chip"><b id="sD">-</b><span id="slD">-</span></div>
+      <div class="chip"><b id="sE">-</b><span>Code size</span></div>
     </div>
-    <div class="field"><label for="pixelOptimizeSec">Map preview: time to search for fewer blocks (seconds)</label><input type="number" id="pixelOptimizeSec" value="5" min="0" max="120" step="1"></div>
-    <label class="chk"><input type="checkbox" id="pixelUseGround" checked> Use empty space as a colour (no block there)</label>
-    <label class="chk"><input type="checkbox" id="pixelDither" checked> Dithering (blend colours with block patterns)</label>
-    <div class="muted-note" id="pixelEnvInfo">Preview an image to see which block colours it uses.</div>
-    <div id="pixelLegend" style="margin-top:.4rem"></div>
   </div>
 
-  <div class="step">
-    <div class="step-hd"><div class="step-num">3</div><div class="step-lbl">Position in world</div></div>
-    <div class="field"><label>Offset - X · Y · Z</label>
-      <div class="g3">
-        <input type="number" id="offsetX" value="0" placeholder="X">
-        <input type="number" id="offsetY" value="0" placeholder="Y">
-        <input type="number" id="offsetZ" value="0" placeholder="Z">
+  <div class="stage-body">
+    <div class="view" id="kmlWrap">
+      <canvas id="kmlCanvas"></canvas>
+      <div class="badge" id="cvInfo">NO TRACK LOADED</div>
+    </div>
+
+    <div class="view" id="buildWrap" hidden>
+      <canvas id="buildCanvas" tabindex="0" aria-label="Track map"></canvas>
+      <div class="badge" id="buildInfo"></div>
+      <div class="badge badge-bl" id="buildHover">Click the map, then: ↑ straight · ← → turn · W / S hill · Q / E S-bend · C checkpoint · ⌫ undo</div>
+    </div>
+
+    <div class="view view-pixel" id="pixEmpty">
+      <div class="empty">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>
+        <p><b>Choose an image</b> to turn it into blocks.</p>
+        <p class="hint">Colours are matched to what PolyTrack really shows.</p>
       </div>
+    </div>
+
+    <div class="view view-pixel" id="pixPanel" hidden>
+      <div class="pix-stats">
+        <div class="pstat"><b id="pixCount">0</b><span>Blocks <i id="pixOptimizing" hidden>optimising…</i></span></div>
+        <div class="pstat"><b id="pixRatio">-</b><span>Pixels / block</span></div>
+        <div class="pstat"><b><span id="pixW">-</span> × <span id="pixH">-</span></b><span>Size in blocks</span></div>
+        <div class="pstat proof" id="pixProof" hidden><b id="pixLb">-</b><span id="pixLbLabel">Proven minimum</span></div>
+      </div>
+      <div class="pix-canvas"><canvas id="previewCanvas"></canvas></div>
     </div>
   </div>
 
-  <div class="step">
-    <div class="step-hd"><div class="step-num">4</div><div class="step-lbl">Name &amp; generate</div></div>
-    <div class="field"><label for="pixelTrackName">Track name</label><input type="text" id="pixelTrackName" value="Pixel Art" maxlength="50"></div>
-    <div class="field"><label for="pixelAuthor">Author</label><input type="text" id="pixelAuthor" value="Builder" maxlength="50"></div>
-    <button type="button" class="btn btn-acc cta" onclick="generatePixel()">Generate Pixel Track</button>
-  </div>
-
-</div><!-- /sb-pixel -->
-</aside><!-- /sidebar -->
-
-<!-- ════ MAIN PANEL ════ -->
-<main class="main">
-
-  <div class="stats-bar">
-    <div class="stat"><div class="sv" id="sA">-</div><div class="sl" id="slA">-</div></div>
-    <div class="stat"><div class="sv" id="sB">-</div><div class="sl" id="slB">-</div></div>
-    <div class="stat"><div class="sv" id="sC">-</div><div class="sl" id="slC">-</div></div>
-    <div class="stat"><div class="sv" id="sD">-</div><div class="sl" id="slD">-</div></div>
-    <div class="stat"><div class="sv" id="sE">-</div><div class="sl">Code Size</div></div>
-  </div>
-
-  <div class="content">
-
-    <!-- KML canvas (kml mode only) -->
-    <div class="cvs-wrap" id="kmlWrap">
-      <canvas id="kmlCanvas" height="310"></canvas>
-      <div class="cvs-info" id="cvInfo">NO TRACK LOADED</div>
-    </div>
-
-    <!-- Track builder map (build mode only) -->
-    <div class="cvs-wrap" id="buildWrap" hidden>
-      <canvas id="buildCanvas" height="460" tabindex="0" aria-label="Track map"></canvas>
-      <div class="cvs-info" id="buildInfo"></div>
-      <div class="cvs-info cvs-info-bl" id="buildHover">CLICK THE MAP, THEN: ↑ STRAIGHT · ← → TURN · W / S HILL UP / DOWN · Q / E S-BEND · C CHECKPOINT · BACKSPACE UNDO</div>
-    </div>
-
-    <!-- Pixel preview (pixel mode, after upload) -->
-    <div id="pixPanel" hidden>
-      <div class="px-grid">
-        <div>
-          <p class="section-label">How it will look in PolyTrack</p>
-          <div class="info">This preview uses the game's real colours, so it is how the picture will look in PolyTrack. Change the options in Step 2 to compare.</div>
-          <div class="mini-stats">
-            <div class="mini-stat"><div class="sv" id="pixCount">0</div><div class="sl">Blocks <span id="pixOptimizing" hidden>(optimising…)</span></div></div>
-            <div class="mini-stat"><div class="sv" id="pixRatio">-</div><div class="sl">Pixels / block</div></div>
-            <div class="mini-stat"><div class="sv" id="pixW">-</div><div class="sl">Width</div></div>
-            <div class="mini-stat"><div class="sv" id="pixH">-</div><div class="sl">Height</div></div>
-          </div>
-        </div>
-        <div>
-          <p class="section-label">Preview</p>
-          <div class="px-preview"><canvas id="previewCanvas" width="270" height="270"></canvas></div>
-        </div>
+  <!-- Result dock -->
+  <section class="dock">
+    <div class="dock-bar">
+      <div class="dock-status"><span class="dot"></span><span id="logBox">Ready</span></div>
+      <div class="dock-actions">
+        <button type="button" class="btn btn-sm" onclick="toggleDebug()"><span id="dbgToggle">Log</span></button>
+        <button type="button" class="btn btn-sm" onclick="downloadCode()">Download .txt</button>
+        <button type="button" class="btn btn-sm btn-accent" onclick="copyCode()">Copy code</button>
       </div>
     </div>
-
-    <!-- Track code output -->
-    <section class="panel">
-      <div class="ph">
-        <span class="pt">Track Code Output</span>
-        <span class="log-txt" id="logBox"></span>
-      </div>
-      <div class="code-box" id="outputCode">Generate a track using any mode above - the PolyTrack import code will appear here.</div>
-      <div class="pf">
-        <button type="button" class="btn btn-ghost btn-sm" onclick="copyCode()">Copy</button>
-        <button type="button" class="btn btn-ghost btn-sm" onclick="downloadCode()">Download .txt</button>
-      </div>
-    </section>
-
-    <!-- Debug console -->
-    <section class="panel">
-      <div class="ph clickable" onclick="toggleDebug()">
-        <span class="pt">Debug Console</span>
-        <span id="dbgToggle" class="dbg-toggle">▶ expand</span>
-      </div>
-      <div id="dbgPanel" hidden>
-        <div id="debugLog"></div>
-        <div class="pf"><button type="button" class="btn btn-ghost btn-sm" onclick="clearDbg()">Clear</button></div>
-      </div>
-    </section>
-
-  </div><!-- /content -->
-</main><!-- /main -->
-</div><!-- /workspace -->
+    <div class="code-box" id="outputCode">The PolyTrack import code appears here - paste it into the game's Import dialog.</div>
+    <div id="dbgPanel" hidden>
+      <div id="debugLog"></div>
+      <button type="button" class="btn btn-sm dbg-clear" onclick="clearDbg()">Clear log</button>
+    </div>
+  </section>
+</main>
+</div>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-<!-- Scripts: classic (non-module) scripts so the page also works when opened from file:// -->
+<!-- Classic (non-module) scripts, so the page also works when opened from file:// -->
 <script src="js/state.js"></script>
 <script src="js/ui.js"></script>
 <script src="js/geometry.js"></script>
@@ -365,6 +370,7 @@
 <script src="js/preview-shapes.js"></script>
 <script src="js/pixel-cover.js"></script>
 <script src="js/pixel.js"></script>
+<script src="js/site-status.js"></script>
 <script src="js/main.js"></script>
 </body>
 </html>

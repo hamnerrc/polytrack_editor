@@ -71,11 +71,15 @@ function cssVar(name) {
 
 function isDarkTheme() { return document.documentElement.getAttribute('data-theme') === 'dark'; }
 
-/** Size a canvas to its CSS width at device pixel ratio; returns a context in CSS pixels. */
+/**
+ * Size a canvas to its on-screen box at device pixel ratio; returns a context in CSS pixels.
+ * Without cssHeight the canvas fills its container (the stage view).
+ */
 function fitCanvas(canvas, cssHeight) {
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth || canvas.parentElement.clientWidth || 800;
-  canvas.style.height = cssHeight + 'px';
+  if (cssHeight) canvas.style.height = cssHeight + 'px';
+  else cssHeight = canvas.clientHeight || canvas.parentElement.clientHeight || 460;
   canvas.width = Math.round(w * dpr);
   canvas.height = Math.round(cssHeight * dpr);
   const ctx = canvas.getContext('2d');

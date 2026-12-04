@@ -5,12 +5,18 @@
 
 const THEME_KEY = 'pt-theme';
 
+const THEME_ICONS = {
+  // shown while dark: switch to light (sun); while light: switch to dark (moon)
+  dark: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
+  light: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/></svg>',
+};
+
 function applyTheme(theme) {
   document.documentElement.setAttribute('data-theme', theme);
   const btn = $('themeBtn');
-  btn.textContent = theme === 'dark' ? '☀️' : '🌙';
+  btn.innerHTML = THEME_ICONS[theme];
   btn.title = theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#111827' : '#ffffff');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#0b0e14' : '#ffffff');
 }
 
 function initTheme() {
@@ -62,7 +68,7 @@ function clearDbg() { $('debugLog').replaceChildren(); }
 function toggleDebug() {
   const panel = $('dbgPanel');
   panel.hidden = !panel.hidden;
-  $('dbgToggle').textContent = panel.hidden ? '▶ expand' : '▼ collapse';
+  $('dbgToggle').textContent = panel.hidden ? 'Log' : 'Hide log';
 }
 
 /** Report an error to the status line, debug console and toast. */
@@ -79,22 +85,68 @@ function setStat(key, value, label) {
   if (label !== undefined) $('sl' + key).textContent = label;
 }
 
+// ── Form widgets ───────────────────────────────────
+/**
+ * Every <select class="seg-src"> is shown as a segmented control (or, with .seg-cards, as option
+ * cards using the options' data-desc). The select stays the source of truth: buttons set its value
+ * and fire "change", and outside changes to the select (code, tests) update the buttons.
+ */
+function initSegmented() {
+  for (const sel of document.querySelectorAll('select.seg-src')) {
+    const cards = sel.classList.contains('seg-cards');
+    const box = document.createElement('div');
+    box.className = 'seg' + (cards ? ' cards' : '');
+    box.setAttribute('role', 'radiogroup');
+    if (sel.getAttribute('aria-label')) box.setAttribute('aria-label', sel.getAttribute('aria-label'));
+    const buttons = [...sel.options].map(opt => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('role', 'radio');
+      if (cards) b.innerHTML = '<strong></strong><small></small>';
+      if (cards) { b.firstChild.textContent = opt.textContent; b.lastChild.textContent = opt.dataset.desc || ''; }
+      else b.textContent = opt.textContent;
+      b.addEventListener('click', () => {
+        if (sel.value === opt.value) return;
+        sel.value = opt.value;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      box.appendChild(b);
+      return b;
+    });
+    const sync = () => buttons.forEach((b, i) => { const on = sel.options[i].selected; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); });
+    sel.addEventListener('change', sync);
+    sel._syncSeg = sync;
+    sync();
+    sel.classList.add('seg-ready');
+    sel.after(box);
+  }
+}
+
+/** Show a range input's value in the <output id="<id>Val"> next to it. */
+function bindRangeOutput(id, format = v => v) {
+  const sync = () => { $(id + 'Val').textContent = format($(id).value); };
+  $(id).addEventListener('input', sync);
+  $(id).addEventListener('change', sync);
+  sync();
+}
+
 // ── Mode switching ─────────────────────────────────
 const MODES = {
-  kml:   { info: 'KML → 1:1 REAL-WORLD CIRCUIT', labels: { A: 'KML Points', B: 'Road Blocks', C: 'Checkpoints', D: 'Circuit Length' } },
-  build: { info: 'TRACK BUILDER - LAY PIECES END TO END', labels: { A: 'Pieces', B: 'Blocks', C: 'Track Length', D: 'Height Range' } },
-  pixel: { info: 'IMAGE → PIXEL ART TRACK',      labels: { A: 'Pixels', B: 'Width (px)', C: 'Height (px)', D: 'Blocks' } },
+  kml:   { info: 'KML circuit · 1:1 real-world scale', labels: { A: 'KML points', B: 'Road blocks', C: 'Checkpoints', D: 'Length' } },
+  build: { info: 'Track builder · pieces end to end', labels: { A: 'Pieces', B: 'Blocks', C: 'Length', D: 'Height range' } },
+  pixel: { info: 'Pixel art · image to blocks',      labels: { A: 'Filled pixels', B: 'Colours', C: 'Environment', D: 'Shown in' } },
 };
 
 function switchMode(mode) {
   state.mode = mode;
   for (const name of Object.keys(MODES)) {
     $('tab-' + name).classList.toggle('on', name === mode);
+    $('tab-' + name).setAttribute('aria-pressed', name === mode);
     $('sb-' + name).hidden = name !== mode;
   }
   $('kmlWrap').hidden = mode !== 'kml';
   $('buildWrap').hidden = mode !== 'build';
-  $('pixPanel').hidden = !(mode === 'pixel' && state.pixels);
+  showPixelView();
   $('topInfo').textContent = MODES[mode].info;
 
   // Reset per-mode stats so values from another mode never linger
@@ -103,6 +155,13 @@ function switchMode(mode) {
   if (mode === 'kml') { refreshKMLStats(); redrawKML(); }
   if (mode === 'build') { refreshBuildStats(); drawBuild(); }
   if (mode === 'pixel') { refreshPixelStats(); drawPixelPreview(); }
+}
+
+/** Pixel mode shows the picture once there is one, otherwise an empty state. */
+function showPixelView() {
+  const on = state.mode === 'pixel';
+  $('pixPanel').hidden = !(on && state.pixels);
+  $('pixEmpty').hidden = !(on && !state.pixels);
 }
 
 function redrawCanvases() {

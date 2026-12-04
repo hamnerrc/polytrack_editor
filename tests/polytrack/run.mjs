@@ -186,7 +186,7 @@ const scenarios = [
       fs.writeFileSync(png, Buffer.from(dataUrl.split(',')[1], 'base64'));
       await (await tool.$('#imgUpload')).uploadFile(png);
       await setFields(tool, { resValue: 32, pixelTarget: 'game', pixelEnv: envChoice, pixelDither: dither });
-      await toolClick(tool, 'Preview Image');
+      await tool.evaluate(() => { state.pixels = null; processUpload(); });   // (re)process with the fields set above
       await tool.waitForFunction(() => state.pixels, { timeout: 5000 });
       this.px = await tool.evaluate(() => ({ w: state.pixels.w, h: state.pixels.h, env: state.pixels.env,
         cells: [...state.pixels.cells].map(c => c < 0 ? null : state.pixels.palette[c]) }));
@@ -218,19 +218,19 @@ const scenarios = [
       return { info, fails: mean > 8 || bad > cells.length * 0.05 ? [`in-game colours differ from the editor preview (${info})`] : [] };
     },
   })),
-  ...[['auto', false], ['Desert', true]].map(([envChoice, dither]) => ({
+  ...[['auto', false, 48], ['Desert', true, 48], ['auto', false, 400]].map(([envChoice, dither, res]) => ({
     // Pixel art for the game's MAP PREVIEW (the picture on a track's page). The editor's prediction is
     // compared pixel-for-pixel with the preview the game itself draws for the generated track.
-    name: `pixel art, map preview (${envChoice} environment${dither ? ', dithered' : ''})`, noDrive: true, skipReach: true, noStart: true,
+    name: `pixel art, map preview (${envChoice} environment${dither ? ', dithered' : ''}${res !== 48 ? `, ${res} px` : ''})`, noDrive: true, skipReach: true, noStart: true,
     async build(tool) {
       await tool.evaluate(() => switchMode('pixel'));
       const png = path.join(OUT, 'pixel-input.png');
       fs.writeFileSync(png, Buffer.from((await tool.evaluate(drawTestPicture)).split(',')[1], 'base64'));
       await (await tool.$('#imgUpload')).uploadFile(png);
-      await setFields(tool, { resValue: 48, pixelTarget: 'preview', pixelEnv: envChoice, pixelDither: dither, pixelOptimizeSec: 2 });
-      await toolClick(tool, 'Preview Image');
-      await tool.waitForFunction(() => state.pixels && state.pixels.planner && !state.pixels.optimizing, { timeout: 30000 });
-      this.px = await tool.evaluate(() => ({ w: state.pixels.w, h: state.pixels.h, env: state.pixels.env, parts: state.pixels.planner.size(),
+      await setFields(tool, { pixelTarget: 'preview', resValue: res, pixelEnv: envChoice, pixelDither: dither, pixelOptimizeSec: 2 });
+      await tool.evaluate(() => { state.pixels = null; processUpload(); });   // (re)process with the fields set above
+      await tool.waitForFunction(() => state.pixels && state.pixels.planInfo && !state.pixels.optimizing, { timeout: 180000 });
+      this.px = await tool.evaluate(() => ({ w: state.pixels.w, h: state.pixels.h, env: state.pixels.env, parts: state.pixels.planInfo.size, lb: state.pixels.planInfo.lb, proven: state.pixels.planInfo.proven,
         cells: [...state.pixels.cells].map(c => c < 0 ? null : state.pixels.palette[c]) }));
       const code = await generate(tool, 'Generate Pixel Track');
       this.code = code;
@@ -244,7 +244,8 @@ const scenarios = [
       const pixels = this.px.cells.filter(c => c && c.id !== null).length, want = dither ? 2 : 4;
       if (a.nParts !== this.px.parts) fails.push(`editor planned ${this.px.parts} parts, the game decoded ${a.nParts}`);
       if (pixels / a.nParts < want) fails.push(`only ${(pixels / a.nParts).toFixed(2)} pixels per part (expected >= ${want})`);
-      this.ratioInfo = `${pixels} pixels painted by ${a.nParts} parts (${(pixels / a.nParts).toFixed(2)} per part)`;
+      if (!(this.px.lb > 0 && this.px.lb <= a.nParts)) fails.push(`bad proven minimum ${this.px.lb} for ${a.nParts} parts`);
+      this.ratioInfo = `${pixels} pixels painted by ${a.nParts} parts (${(pixels / a.nParts).toFixed(2)} per part; proven minimum ${this.px.lb}${this.px.proven ? ', optimal' : ''})`;
       return fails;
     },
     async inGame(game) {
@@ -252,7 +253,7 @@ const scenarios = [
       const thumb = await gameThumbnail(game, this.code);
       // the game crops its preview to the blocks' bounding box
       const filled = cells.map((c, i) => c && c.id !== null ? i : -1).filter(i => i >= 0);
-      const minX = Math.min(...filled.map(i => i % w)), minY = Math.min(...filled.map(i => Math.floor(i / w)));
+      const minX = filled.reduce((m, i) => Math.min(m, i % w), w), minY = filled.reduce((m, i) => Math.min(m, Math.floor(i / w)), h);
       let wrong = 0;
       for (let y = 0; y < thumb.h; y++) for (let x = 0; x < thumb.w; x++) {
         const c = cells[(y + minY) * w + (x + minX)], o = (y * thumb.w + x) * 4;

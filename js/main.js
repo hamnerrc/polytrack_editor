@@ -5,15 +5,17 @@
 
 (function init() {
   initTheme();
+  initSegmented();
   initKML();
   initBuilder();
   initPixel();
+  initSiteStatus();
   switchMode('kml');
 
   let resizeTimer;
   window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { redrawKML(); redrawBuild(); }, 100);
+    resizeTimer = setTimeout(redrawCanvases, 100);
   });
 
   if (!('CompressionStream' in window)) {

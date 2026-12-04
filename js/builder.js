@@ -6,7 +6,6 @@
 // and the random generator all just write recipe text, which is re-laid-out on every change.
 
 const COMPASS = ['north', 'west', 'south', 'east'];   // by heading (index into CARDINALS)
-const BUILD_CANVAS_H = 460;
 const UNIT_METRES = 5;
 
 const BUILD_EXAMPLES = {
@@ -246,7 +245,7 @@ function redrawBuild() { if (state.mode === 'build') drawBuild(); }
 function drawBuild() {
   if (state.mode !== 'build' || !build.layout) return;
   const lay = build.layout;
-  const { ctx, W, H } = fitCanvas($('buildCanvas'), BUILD_CANVAS_H);
+  const { ctx, W, H } = fitCanvas($('buildCanvas'));
   const dark = isDarkTheme();
   const good = cssVar('--success') || '#16a34a', bad = cssVar('--danger') || '#dc2626';
   const mono = '"JetBrains Mono", ui-monospace, monospace';

@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-04T16:10:00Z",
+ "updated": "2026-12-04T16:18:39Z",
  "eta": "2026-12-04T16:54:59Z",
  "state": "working",
  "message": "Just shipped: upright paintings can be 2.5x bigger (up to 366 instead of 143) for players who turn fog off in PolyTrack's settings. Past 143 the slider tells you fog has to be off and matches colours for that. Also new today: the pixel-art preview scrolls instead of cutting off tall pictures. Working on now: a bug hunt and stress test of the whole site (hostile files, extreme sizes, rapid changes in every mode); fixes go out as they're found."

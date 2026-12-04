@@ -1,6 +1,6 @@
 {
- "updated": "2026-12-04T16:38:44Z",
- "eta": "2026-12-04T17:13:20Z",
+ "updated": "2026-12-04T23:10:12Z",
+ "eta": "2026-12-04T23:40:12Z",
  "state": "working",
- "message": "Just shipped: clearer Track Builder recipe errors (the bad piece is quoted on its own), and 'S 3' is read as S3. Earlier today: upright paintings up to size 366 with fog off, and a scrollable pixel-art preview. Stress test so far: Track Builder and KML hold up (20,000-piece random tracks, 20,000-point and 13,000 km paths, broken files). Now testing pixel art at its limits (huge, tiny, transparent and broken images, 2048-block pictures, rapid slider moves)."
+ "message": "Back after a computer crash. Working on now: finishing the site-wide stress test (pixel art at its limits, and a KML file with a stray far-away point that makes a giant track). Next: bigger upright paintings that stay drawn wherever you look, in-game pixel art with the start high above the centre (look down with the spectator camera), and a much smarter test-driving bot."
 }

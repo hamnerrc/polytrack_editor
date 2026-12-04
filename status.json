@@ -1,6 +1,6 @@
 {
- "updated": "2026-12-04T07:02:49Z",
- "eta": null,
- "state": "idle",
- "message": "Just shipped: upright 'painting' pixel art. It stands in front of the car at spawn, in square pixels or 4x finer rows. The sun is aimed at the angle that suits the image, and colours are matched as they really look in the game, including its distance fog. No further updates are scheduled right now."
+ "updated": "2026-12-04T15:18:22Z",
+ "eta": "2026-12-04T15:43:22Z",
+ "state": "working",
+ "message": "Last update: upright 'painting' pixel art. Working on now: (1) the pixel-art preview scrolls instead of being cut off for tall pictures, (2) bigger upright paintings for players who turn fog off in PolyTrack's settings, with a warning telling you when that's needed, (3) a bug hunt and stress test of the whole site."
 }

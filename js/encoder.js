@@ -6,8 +6,22 @@
 const BASE62 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 
 async function zlibCompress(data) {
-  const stream = new Blob([data]).stream().pipeThrough(new CompressionStream('deflate'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  // Written into the compressor and read back chunk by chunk. (Reading it with
+  // new Response(stream).arrayBuffer() can stall for ~45 s in Chrome after the page has made a few
+  // hundred fetches, e.g. elevation lookups for a long KML path - measured.)
+  const cs = new CompressionStream('deflate'), writer = cs.writable.getWriter();
+  writer.write(data); writer.close();
+  const reader = cs.readable.getReader(), parts = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value); size += value.length;
+  }
+  const out = new Uint8Array(size);
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
 }
 
 /** PolyTrack's variable-width base-62 bit packing. */

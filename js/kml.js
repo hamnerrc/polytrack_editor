@@ -10,6 +10,32 @@ const ELEVATION_BATCH = 256;
 /** Elevation is sampled at least this often along the path (2 ramp lengths). */
 const ELEVATION_SAMPLE_M = 160;
 
+/**
+ * A stray point (a typo in a coordinate, or a pin far from the route) would stretch the track across
+ * the map. A point is stray when the segments to its neighbours (its one neighbour, at the ends) are
+ * jumps: longer than STRAY_MIN_M and STRAY_FACTOR × the typical (median) segment.
+ */
+const STRAY_MIN_M = 20000, STRAY_FACTOR = 50;
+/** Tracks with more blocks than this make huge codes that the game is slow to load. */
+const KML_BIG_BLOCKS = 100000;
+
+/** Drop isolated far-away points. Returns { coords, dropped: [{ lon, lat, km }] }. */
+function dropStrayPoints(coords) {
+  const dropped = [];
+  for (let pass = 0; pass < 20 && coords.length >= 3; pass++) {
+    const seg = [];
+    for (let i = 1; i < coords.length; i++) seg.push(haversineM(coords[i - 1].lon, coords[i - 1].lat, coords[i].lon, coords[i].lat));
+    const sorted = [...seg].sort((a, b) => a - b), median = sorted[(sorted.length - 1) >> 1];
+    const jump = Math.max(STRAY_MIN_M, STRAY_FACTOR * median);
+    const n = coords.length;
+    const stray = coords.map((_, i) => i === 0 ? seg[0] > jump : i === n - 1 ? seg[n - 2] > jump : seg[i - 1] > jump && seg[i] > jump);
+    if (!stray.some(Boolean) || stray.filter(Boolean).length > n - 2) break;   // keep at least 2 points
+    coords.forEach((c, i) => { if (stray[i]) dropped.push({ lon: c.lon, lat: c.lat, km: Math.round(Math.min(i > 0 ? seg[i - 1] : Infinity, i < n - 1 ? seg[i] : Infinity) / 1000) }); });
+    coords = coords.filter((_, i) => !stray[i]);
+  }
+  return { coords, dropped };
+}
+
 /** Parse a KML document and return the longest <coordinates> list as [{lon, lat, alt}]. */
 function parseKML(txt) {
   txt = txt.replace(/^﻿/, '').replace(/<\?xml[^>]*\?>\s*/i, '');
@@ -402,7 +428,8 @@ function densify(coords, maxM) {
   for (let i = 1; i < coords.length; i++) {
     const a = coords[i - 1], b = coords[i];
     const n = Math.ceil(haversineM(a.lon, a.lat, b.lon, b.lat) / maxM);
-    for (let k = 1; k < n; k++) out.push({ lon: a.lon + (b.lon - a.lon) * k / n, lat: a.lat + (b.lat - a.lat) * k / n, alt: 0 });
+    const dLon = lonDelta(a.lon, b.lon);   // the short way round, also across the antimeridian
+    for (let k = 1; k < n; k++) out.push({ lon: (a.lon + dLon * k / n + 540) % 360 - 180, lat: a.lat + (b.lat - a.lat) * k / n, alt: 0 });
     out.push(b);
   }
   return out;
@@ -453,6 +480,7 @@ async function fetchElevationApi(coords, onProgress) {
  * option changes (see scheduleCode), so the map and the code always match.
  */
 async function generateKML() {
+  $('kmlWarn').hidden = true;
   const txt = $('kmlInput').value.trim();
   if (!txt) {
     state.lastKML = null; refreshKMLStats(); redrawKML();
@@ -461,10 +489,18 @@ async function generateKML() {
   }
   dbg('=== KML Generate ===');
   let coords;
+  const warn = $('kmlWarn'), warnings = [];
   try { coords = parseKML(txt); } catch (e) {
     state.lastKML = null; refreshKMLStats(); redrawKML();
     showNoCode(e.message);
     return;
+  }
+  const stray = dropStrayPoints(coords);
+  if (stray.dropped.length) {
+    coords = stray.coords;
+    const fmt = d => `${d.lat.toFixed(4)}, ${d.lon.toFixed(4)} (${d.km.toLocaleString()} km away)`;
+    warnings.push(`Left out ${stray.dropped.length === 1 ? 'a stray point' : stray.dropped.length + ' stray points'} far from the rest of the path: `
+      + stray.dropped.slice(0, 3).map(fmt).join('; ') + (stray.dropped.length > 3 ? '; …' : '') + '.');
   }
   let dist = 0;
   for (let i = 1; i < coords.length; i++) dist += haversineM(coords[i - 1].lon, coords[i - 1].lat, coords[i].lon, coords[i].lat);
@@ -496,6 +532,13 @@ async function generateKML() {
     useElevation,
   });
   result.stats = { points: coords.length, roadBlocks: result.roadBlocks, checkpoints: result.cps.length, dLabel, dValue };
+  const parts = result.lines.reduce((n, l) => n + (l.packed ? l.packed.length / 3 : l.points.length), 0);
+  if (parts > KML_BIG_BLOCKS) {
+    warnings.push(`This path is ${Math.round(dist / 1000).toLocaleString()} km long: ${parts.toLocaleString()} blocks at real-world scale. `
+      + `The game may take minutes to load a track this big, or not manage it at all. Is every point in the right place?`);
+  }
+  warn.textContent = warnings.join(' ');
+  warn.hidden = !warnings.length;
   state.lastKML = result;
   refreshKMLStats();
   drawKMLCanvas(result.blockPts, result.cps, result.useElevation);

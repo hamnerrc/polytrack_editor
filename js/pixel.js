@@ -216,7 +216,7 @@ function requantize() {
   state.pixels = {
     w: src.w, h: src.h, cells, env: best.env, palette: best.palette, target,
     style: target === 'upright' ? style : null, phi: best.phi ?? null,
-    ...(target === 'upright' ? (({ fog, seenFog, fogOff, tooFar }) => ({ fog, seenFog, fogOff, tooFar }))(uprightLayout(src.w, src.h, style)) : { fog: 0, seenFog: 0 }),
+    ...(target === 'upright' ? (({ fog, seenFog, fogOff, lookAround, tooBig }) => ({ fog, seenFog, fogOff, lookAround, tooBig }))(uprightLayout(src.w, src.h, style)) : { fog: 0, seenFog: 0 }),
     aspect: target === 'upright' && style === 'rows' ? 0.25 : 1,   // pixel height / width
     background: target === 'preview' ? PREVIEW_COLORS.background : target === 'upright' ? UPRIGHT_SKY : groundRgb(best.env),
     used: [...counts].sort((a, b) => b[1] - a[1]).map(([index, count]) => ({ ...best.palette[index], count })),
@@ -347,7 +347,7 @@ function refreshPixelStats() {
   setStat('B', state.pixels.used.filter(p => p.id !== null).length);
   setStat('C', state.pixels.env);
   const px = state.pixels;
-  setStat('D', px.target === 'preview' ? 'Map preview' : px.target === 'game' ? 'In game' : `Upright · sun ${px.phi}° · ` + (px.fogOff ? 'fog off' : `fog ${Math.round(px.fog * 100)}%`));
+  setStat('D', px.target === 'preview' ? 'Map preview' : px.target === 'game' ? 'In game' : `Upright · sun ${px.phi}° · ` + (px.lookAround ? 'look around, fog off' : px.fogOff ? 'fog off' : `fog ${Math.round(px.fog * 100)}%`));
   $('pixCount').textContent = blocks === null ? '…' : blocks.toLocaleString();
   $('pixRatio').textContent = blocks ? (filled / blocks).toFixed(2) : '-';
   $('pixRatio').parentElement.hidden = px.target !== 'preview';   // one block per pixel elsewhere
@@ -435,6 +435,7 @@ function showTargetOptions() {
   for (const el of document.querySelectorAll('.only-preview')) el.hidden = target !== 'preview';
   for (const el of document.querySelectorAll('.only-upright')) el.hidden = target !== 'upright';
   for (const el of document.querySelectorAll('.not-upright')) el.hidden = target === 'upright';
+  for (const el of document.querySelectorAll('.only-game')) el.hidden = target !== 'game';
   $('resRange').max = max; $('resValue').max = max;
   // mark the sizes where a warning starts on the slider (map preview: what the game can show;
   // upright: where fog has to be turned off, and the game's view distance)
@@ -463,8 +464,11 @@ function uprightResFor(ok) {
   while (lo < hi) { const m = (lo + hi + 1) >> 1; const { w, h } = pictureSize(m); if (ok(uprightLayout(w, h, $('uprightStyle').value))) lo = m; else hi = m - 1; }
   return lo;
 }
-/** [largest size that stays clear with fog on, largest size the game draws at all (fog off)]. */
-const uprightLimits = () => [uprightResFor(l => !l.fogOff), uprightResFor(l => !l.tooFar)];
+/**
+ * [largest size that stays clear with fog on, largest that fits the screen (fog off), largest whose
+ * every corner the game draws when the player looks around].
+ */
+const uprightLimits = () => [uprightResFor(l => !l.fogOff), uprightResFor(l => !l.lookAround), uprightResFor(l => !l.tooBig)];
 
 /**
  * Warn (while the slider moves) when a bigger picture won't help: a map preview bigger than the game
@@ -472,13 +476,17 @@ const uprightLimits = () => [uprightResFor(l => !l.fogOff), uprightResFor(l => !
  */
 function updateResWarning() {
   const warn = $('resWarn'), target = $('pixelTarget').value, res = int('resValue', 64);
+  updateGameStartHint();
   if (target === 'upright') {
-    const { w, h } = pictureSize(res), { D, fog, fogOff, tooFar } = uprightLayout(w, h, $('uprightStyle').value);
-    const m = Math.round(D * UNIT_METRES).toLocaleString(), [clear, drawn] = uprightLimits();
+    const { w, h } = pictureSize(res), { D, fog, fogOff, lookAround, tooBig } = uprightLayout(w, h, $('uprightStyle').value);
+    const m = Math.round(D * UNIT_METRES).toLocaleString(), [clear, fits, drawn] = uprightLimits();
+    const view = (UPRIGHT_FOG.far * UNIT_METRES).toLocaleString();
     warn.hidden = !fogOff;
-    warn.textContent = tooFar
-      ? `Too big to see: to fit the screen this picture has to stand ${m} m away, past the game's view distance (${(UPRIGHT_FOG.far * UNIT_METRES).toLocaleString()} m) - the game won't draw it at all, even with fog off. Up to ${drawn} works with fog off, up to ${clear} with fog on.`
-      : `Past ${clear}, players have to turn fog off: to fit the screen a bigger picture stands farther away (this one ${m} m), and with fog on it would be ${Math.round(fog * 100)}% fogged (pale blue). Colours are matched for fog off (in PolyTrack: Settings → Fog → Off), which works up to ${drawn}.`;
+    warn.textContent = tooBig
+      ? `Too big to see: even from right in front of it, the corners of a picture this size are more than ${view} m away, past the game's view distance, so they are never drawn. Up to ${drawn} every part can be seen.`
+      : lookAround
+        ? `Past ${fits} the picture is bigger than the screen: it stands ${m} m away, as far as it can while even its farthest corner stays inside the game's ${view} m view distance. Players see the middle from the start and look around for the rest: in PolyTrack press / for the spectator camera, hold W for a second to move off the start block (it hides the bottom of the picture), then drag with the mouse to look around. Fog has to be off (Settings → Fog → Off). Works up to ${drawn}.`
+        : `Past ${clear}, players have to turn fog off: to fit the screen a bigger picture stands farther away (this one ${m} m), and with fog on it would be ${Math.round(fog * 100)}% fogged (pale blue). Colours are matched for fog off (in PolyTrack: Settings → Fog → Off). Up to ${fits} the whole picture fits the screen; up to ${drawn} if players look around.`;
     return;
   }
   if (target !== 'preview') { warn.hidden = true; return; }
@@ -540,9 +548,57 @@ function buildPixelLines() {
     const l = byColour[c], i = l.n++ * 3;
     l.packed[i] = ox + px * CS; l.packed[i + 1] = oy; l.packed[i + 2] = oz + py * CS;
   }
-  // For driving, the game needs a start block: park one just outside the picture's top-left corner.
-  if (lines.length) lines.push({ id: BLOCK.START, rot: 0, points: [{ x: ox - 2 * CS, y: oy, z: oz - 2 * CS }] });
+  // The game needs a start block. "sky": high above the middle of the picture, to look down on it;
+  // "side": on the ground just outside the picture's top-left corner, to drive onto it.
+  if (lines.length) {
+    const start = $('gameStart').value === 'side' ? { x: ox - 2 * CS, y: oy, z: oz - 2 * CS }
+      : { x: ox + 2 * w - 2, y: oy + skyStartLayout(w, h).H, z: oz + 2 * h - 2 };   // blocks sit at ox + 4i: centre ox + 2(w-1)
+    lines.push({ id: BLOCK.START, rot: 0, points: [start] });
+  }
   return lines;
+}
+
+// ── Flat in-game pictures seen from the sky ────────
+// The spectator camera (in PolyTrack: "/") starts where the car's camera is and can look straight down
+// (drag with the mouse). With the start floating above the middle of the picture, looking down from there
+// shows all of it: 70° vertical field of view on a 16:10 screen (wider screens just show more around it).
+// The car faces -Z, so the top of the picture is at the top of the screen.
+const SKY_VIEW = { tanHalfV: Math.tan(35 * Math.PI / 180), aspect: 1.6, margin: 0.92 };
+// Right on top of the start block it hides the middle of the view, so players rise a little: Shift + C
+// for about a second (400 m/s = 80 units a second; in PolyTrack 0.6.3 the spectator camera's C key
+// moves it up and Z down, the other way round from the names in its key settings - measured). The
+// start is that much lower than the height the picture is planned to be seen from.
+const SKY_RISE = 80;   // units
+/**
+ * Where the start goes above a flat picture of w × h blocks (4 × 4 units each): `view` is the camera
+ * height above the picture (after rising) from which looking straight down shows the whole picture -
+ * or, if that would be out of the camera's range, as much as fits; H is the start's height.
+ */
+function skyStartLayout(w, h) {
+  const t = SKY_VIEW.tanHalfV * SKY_VIEW.margin;
+  const fit = Math.max(2 * h / t, 2 * w / (t * SKY_VIEW.aspect));   // half sizes: 2w and 2h units
+  const view = Math.min(UPRIGHT_VIEW_DEPTH, fit);
+  return { H: Math.round(Math.max(12, view - SKY_RISE)), view, fits: fit <= UPRIGHT_VIEW_DEPTH, fog: uprightFogAt(view) };
+}
+
+/** Explain where the start is for flat in-game pictures (and what players do to see the picture). */
+function updateGameStartHint() {
+  const hint = $('gameStartHint');
+  if ($('pixelTarget').value !== 'game') return;
+  if ($('gameStart').value === 'side') {
+    hint.textContent = 'The car starts on the ground just outside the top-left corner, to drive onto the picture.';
+    hint.classList.remove('warn-hint');
+    return;
+  }
+  const { w, h } = pictureSize(int('resValue', 64)), { H, view, fits, fog } = skyStartLayout(w, h);
+  const m = v => Math.round(v * UNIT_METRES).toLocaleString();
+  const foggy = fog > UPRIGHT_FOG_WARN;
+  hint.textContent = `The car starts ${m(H)} m above the middle of the picture. To see it in PolyTrack: press / for the spectator camera, `
+    + `drag the mouse down to look straight down, then hold Shift + C for about a second to rise above the start block. `
+    + (fits ? `From about ${m(view)} m up the whole picture fills the view.`
+      : `At ${m(view)} m the camera can only just see the ground, and the picture is bigger than the view: look around or fly (W A S D) for the rest.`)
+    + (foggy ? ` From that height the game's fog would cover ${Math.round(fog * 100)}% of it: turn fog off (Settings → Fog → Off).` : '');
+  hint.classList.toggle('warn-hint', foggy || !fits);
 }
 
 /**
@@ -572,6 +628,12 @@ const UPRIGHT_FOG = { far: 2000, rgb: [155, 208, 255] };
 // Players can turn fog off (Settings → Fog); the camera still draws nothing past 2000 units. The
 // camera looks 2° down, so the bottom of a picture is a little deeper than its centre: keep 1 % spare.
 const UPRIGHT_VIEW_DEPTH = 0.99 * UPRIGHT_FOG.far;
+// The far limit is a plane across the view (three.js clips on depth along the view direction), so a
+// picture that fits the screen only needs its face inside that depth. A bigger one can only be seen
+// by looking around (the spectator camera, "/"), and whatever the player turns to look at must then be
+// inside the view distance in a straight line from the camera - its corners included.
+// Closest it may stand (units, camera to face): any closer and the player is pressed against it.
+const UPRIGHT_MIN_D = 12;
 // With more fog than this a picture is washed out: bigger pictures are made for fog off (with a warning)
 const UPRIGHT_FOG_WARN = 1 / 3;
 /** How much fog (0-1) covers something `depth` units in front of the camera. */
@@ -589,23 +651,40 @@ function uprightFogged(rgb, fog) {
  * Where an upright picture of w × h pixels (rows: h fine rows) stands: camera → front face distance
  * D, bottom row height yb and front face zf (start block at the origin), and the fog it is seen through.
  * Units: a square pixel is 4 × 4, a fine row 4 wide × 1 tall.
+ * Up to the view distance the picture fills the frame above the car. Past it the picture is bigger
+ * than the screen ("lookAround"): its centre stays at the same place on screen, and it comes closer as
+ * it grows, so that its farthest corner stays inside the view distance wherever the player looks.
  */
 function uprightLayout(w, h, style) {
   const ph = style === 'rows' ? 1 : 4;                   // pixel height in units
   const Wp = 4 * w, Hp = ph * h;
-  const F = UPRIGHT_FRAME, C = SPAWN_CAMERA;
-  // camera → picture distance: the tighter of height and width decides
-  const D = Math.max(12, Hp / (F.top - F.bottom), (Wp / 2) / F.half);
-  // centre the picture in the band (screen tangent), corrected for the camera looking slightly down
-  const centreUp = D * ((F.top + F.bottom) / 2 - C.pitchTan);
-  const zf = Math.round(C.back - D);
-  const depth = C.back - zf, fog = uprightFogAt(depth), fogOff = fog > UPRIGHT_FOG_WARN;
+  const F = UPRIGHT_FRAME, C = SPAWN_CAMERA, L = UPRIGHT_VIEW_DEPTH;
+  // the picture's centre is k × D above the camera (screen tangent, corrected for the camera looking slightly down)
+  const k = (F.top + F.bottom) / 2 - C.pitchTan;
+  // camera → picture distance that fills the frame: the tighter of height and width decides
+  const fit = Math.max(UPRIGHT_MIN_D, Hp / (F.top - F.bottom), (Wp / 2) / F.half);
+  let D = fit, lookAround = false, tooBig = false;
+  if (fit > L) {
+    // farthest corner (a top corner) in range: D² + (Wp/2)² + (kD + Hp/2)² <= L²
+    const a = 1 + k * k, b = k * Hp, c = (Wp / 2) ** 2 + (Hp / 2) ** 2 - L * L, disc = b * b - 4 * a * c;
+    D = disc >= 0 ? (-b + Math.sqrt(disc)) / (2 * a) : -1;
+    lookAround = true;
+    if (D < UPRIGHT_MIN_D) { tooBig = true; D = UPRIGHT_MIN_D; }
+  }
+  const centreUp = D * k;
+  // whole units; when looking around, round towards the camera so the corners stay in range
+  const zf = lookAround ? Math.ceil(C.back - D) : Math.round(C.back - D);
+  const depth = C.back - zf, fog = uprightFogAt(depth);
+  const fogOff = lookAround || fog > UPRIGHT_FOG_WARN;
+  const yb = Math.round(C.up + centreUp - Hp / 2);
   return {
-    D: depth, yb: Math.round(C.up + centreUp - Hp / 2), zf,
+    D: depth, yb, zf,
     fog,                                   // how much fog covers it with the game's fog on (the default)
     fogOff,                                // too much: made for players who turn fog off
     seenFog: fogOff ? 0 : fog,             // the fog its colours are matched for
-    tooFar: depth >= UPRIGHT_VIEW_DEPTH,   // past the camera's far plane: not drawn at all
+    lookAround,                            // bigger than the screen: players look around to see it all
+    tooBig,                                // corners out of range even standing right in front of it
+    corner: Math.hypot(depth, Wp / 2, Math.max(Math.abs(yb - C.up), Math.abs(yb + Hp - C.up))),   // camera → farthest corner
   };
 }
 
@@ -663,6 +742,7 @@ if (!UPRIGHT_PALETTE.Summer.length) document.querySelector('#pixelTarget option[
 function initPixel() {
   for (const id of ['pixelEnv', 'pixelUseGround', 'pixelDither']) $(id).addEventListener('change', requantize);
   $('uprightStyle').addEventListener('change', () => { showTargetOptions(); resampleImage(); });
+  $('gameStart').addEventListener('change', () => { updateGameStartHint(); scheduleCode('pixel', 0); });
   $('pixelTarget').addEventListener('change', () => { if (showTargetOptions()) resampleImage(); else requantize(); });
   showTargetOptions();
   // a new file is processed straight away

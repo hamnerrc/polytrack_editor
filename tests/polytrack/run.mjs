@@ -13,6 +13,7 @@ import path from 'node:path';
 import {
   launch, openTool, openGame, setFields, toolClick, generate, kml, analyze, importTrack, drive,
   screenshot, topDownShot, samplePixels, gameThumbnail, gameClick, decodePng, sleep, OUT, UNIT_M,
+  screenCamera, project, toggleSpectator, leaveSpectator, cleanShot,
 } from './lib.mjs';
 
 
@@ -125,6 +126,80 @@ function drawTestPicture() {
         return c.toDataURL('image/png');
       }
 
+/**
+ * Flat in-game picture with the start above its centre, looked at the way a player would: play, "/"
+ * (spectator camera), drag the mouse down to look straight down, Shift + Z for a second to rise above
+ * the start block. Every pixel must be on screen with the colour the editor promised.
+ */
+async function skyView(game, a, slug) {
+  const { w, h, cells, env, sky } = this.px;
+  await game.evaluate(() => { window.__pt.scenes.clear(); window.__pt.renders.clear(); });
+  await gameClick(game, 'Play', { wait: 3500 });
+  await game.bringToFront();
+  await toggleSpectator(game);
+  const vp = game.viewport();
+  await game.mouse.move(vp.width / 2, vp.height * 0.3);
+  await game.mouse.down();
+  await game.mouse.move(vp.width / 2, vp.height * 0.3 + vp.width * 0.2, { steps: 15 });   // 10 rad per window width: 2 rad, clamped at straight down
+  await game.mouse.up();
+  // Shift + C (C: up, in 0.6.3): a player holds it about a second (400 m/s). The camera moves per drawn
+  // frame, and this software-rendered game may draw only a few a second, so hold it until it has risen.
+  const y0 = (await screenCamera(game)).pos[1];
+  await game.keyboard.down('ShiftLeft'); await game.keyboard.down('KeyC');
+  for (const t0 = Date.now(); Date.now() - t0 < 30000 && (await screenCamera(game)).pos[1] - y0 < 0.95 * 400;) await sleep(30);
+  await game.keyboard.up('KeyC'); await game.keyboard.up('ShiftLeft');
+  await sleep(500);
+  const { img, cam } = await cleanShot(game, path.join(OUT, `${slug}-spectator-down.png`));
+  await leaveSpectator(game);   // the next scenario needs the game's menus
+  const fails = [];
+  if (cam.fwd[1] > -0.99) fails.push(`spectator camera is not looking straight down (forward ${cam.fwd.map(v => v.toFixed(2))})`);
+  // editor coordinates → world: the start is at (2w - 2, H, 2h - 2), pixel (i, j) at (4i, 0, 4j), top face 1 unit up
+  const dx = a.startPart.x - (2 * w - 2), dy = a.startPart.y - sky.H, dz = a.startPart.z - (2 * h - 2);
+  const at = (x, z) => project(cam, [(x + dx) * UNIT_M, (dy + 1) * UNIT_M, (z + dz) * UNIT_M]);
+  const corners = [[-2, -2], [4 * w - 2, -2], [-2, 4 * h - 2], [4 * w - 2, 4 * h - 2]].map(([x, z]) => at(x, z));
+  const xs = corners.map(c => c[0]), ys = corners.map(c => c[1]);
+  if (Math.min(...xs) < 0 || Math.max(...xs) > cam.w || Math.min(...ys) < 0 || Math.max(...ys) > cam.h)
+    fails.push(`picture not fully in view: x ${Math.round(Math.min(...xs))}..${Math.round(Math.max(...xs))}, y ${Math.round(Math.min(...ys))}..${Math.round(Math.max(...ys))} of ${cam.w}×${cam.h}`);
+  if (corners[0][1] > corners[2][1]) fails.push('picture is upside down on screen (its top row should be at the top)');
+  const rise = cam.pos[1] / UNIT_M - (a.startPart.y + 0.47);
+  // how much of the view the picture fills, scaled to the height the editor planned it to be seen from
+  // (the camera moves per drawn frame, so it rarely stops exactly 400 m up)
+  const fill = Math.max((Math.max(...xs) - Math.min(...xs)) / cam.w, (Math.max(...ys) - Math.min(...ys)) / cam.h);
+  const above = cam.pos[1] / UNIT_M - (dy + 1), atPlan = fill * above / sky.view;
+  if (atPlan < 0.8 || atPlan > 1) fails.push(`from the planned ${Math.round(sky.view * 5)} m the picture would fill ${Math.round(atPlan * 100)}% of the view (expected 80-100%)`);
+  const pxSize = (Math.max(...xs) - Math.min(...xs)) / w, rad = Math.max(0, Math.floor(pxSize / 2) - 1);
+  let sum = 0, bad = 0, n = 0;
+  cells.forEach((c, i) => {
+    if (!c || c.id === null) return;
+    const [sx, sy] = at(4 * (i % w), 4 * Math.floor(i / w));
+    // the start block (and the car) hide a patch in the middle: skip pixels behind them
+    const startPt = at(2 * w - 2, 2 * h - 2);
+    if (Math.hypot(sx - startPt[0], sy - startPt[1]) < 3.5 * cam.h / (2 * Math.tan(cam.fov * Math.PI / 360) * rise)) return;
+    const got = samplePixels(img, sx, sy, rad).rgb;
+    const d = Math.max(...got.map((v, k) => Math.abs(v - c.rgb[k])));
+    sum += d; n++; if (d > 30) bad++;
+  });
+  const mean = sum / n;
+  const info = `start ${Math.round(sky.H * 5)} m up, camera rose ${Math.round(rise * 5)} m above it (fills ${Math.round(fill * 100)}%, ${Math.round(atPlan * 100)}% from the planned ${Math.round(sky.view * 5)} m); picture spans x ${Math.round(Math.min(...xs))}..${Math.round(Math.max(...xs))}, y ${Math.round(Math.min(...ys))}..${Math.round(Math.max(...ys))} of ${cam.w}×${cam.h}; ${env}: colour error mean ${mean.toFixed(1)}/255, ${bad}/${n} pixels off`;
+  if (mean > 10 || bad > n * 0.06) fails.push(`on-screen colours differ from the editor preview (${info})`);
+  if (!/spectator camera/.test(this.px.hint)) fails.push(`the editor doesn't explain how to look down (hint: "${this.px.hint}")`);
+  return { info, fails };
+}
+
+const FRAME_SQUARE = 16;
+/** A big picture frame: transparent inside, a 2-pixel border and solid corner and centre squares, in four colours. */
+function drawFramePicture(size) {
+  const c = document.createElement('canvas'); c.width = c.height = size;
+  const g = c.getContext('2d'), b = 2, s = FRAME_SQUARE;
+  g.fillStyle = '#d02020'; g.fillRect(0, 0, size, b);              // top: red
+  g.fillStyle = '#2050d0'; g.fillRect(0, size - b, size, b);      // bottom: blue
+  g.fillStyle = '#f0d020'; g.fillRect(0, 0, b, size);              // left: yellow
+  g.fillStyle = '#20a040'; g.fillRect(size - b, 0, b, size);      // right: green
+  g.fillStyle = '#ffffff';
+  for (const [x, y] of [[0, 0], [size - s, 0], [0, size - s], [size - s, size - s], [(size - s) / 2, (size - s) / 2]]) g.fillRect(Math.round(x), Math.round(y), s, s);
+  return c.toDataURL('image/png');
+}
+
 const scenarios = [
   builderScenario('road: straight', 'S10', { expect: { 'byName.Straight': 10, 'byName.Start': 1, 'byName.Finish': 1 } }),
   builderScenario('road: every turn size, right and left', 'S3 R1 S3 L1 S3 R2 S2 L2 S2 R3 S2 L3 S2 R4 S2 L4 S2 R5 S2 L5 S3',
@@ -175,20 +250,23 @@ const scenarios = [
       return fails;
     },
   },
-  ...[['auto', false], ['Summer', true]].map(([envChoice, dither]) => ({
+  ...[['auto', false, 'side'], ['Summer', true, 'sky']].map(([envChoice, dither, start]) => ({
     // A colourful 32×24 scene. After import, the game is photographed from straight above and every
     // pixel's on-screen colour is compared with the colour the editor's preview promised.
-    name: `pixel art, in-game view (${envChoice} environment${dither ? ', dithered' : ''})`, noDrive: true, skipReach: true,
+    // start 'side': start beside the picture, the game's camera is moved above it by the test;
+    // start 'sky': start high above the middle, seen the way a player would - spectator camera ("/"),
+    // mouse dragged down to look straight down, Shift + C held for a second to rise above the start block.
+    name: `pixel art, in-game view (${envChoice} environment${dither ? ', dithered' : ''}, start ${start === 'sky' ? 'above the centre, spectator camera' : 'beside it'})`, noDrive: true, skipReach: true,
     async build(tool) {
       await tool.evaluate(() => switchMode('pixel'));
       const png = path.join(OUT, 'pixel-input.png');
       const dataUrl = await tool.evaluate(drawTestPicture);
       fs.writeFileSync(png, Buffer.from(dataUrl.split(',')[1], 'base64'));
       await (await tool.$('#imgUpload')).uploadFile(png);
-      await setFields(tool, { resValue: 32, pixelTarget: 'game', pixelEnv: envChoice, pixelDither: dither });
+      await setFields(tool, { resValue: 32, pixelTarget: 'game', pixelEnv: envChoice, pixelDither: dither, gameStart: start });
       await tool.evaluate(() => { state.pixels = null; processUpload(); });   // (re)process with the fields set above
       await tool.waitForFunction(() => state.pixels, { timeout: 5000 });
-      this.px = await tool.evaluate(() => ({ w: state.pixels.w, h: state.pixels.h, env: state.pixels.env,
+      this.px = await tool.evaluate(() => ({ w: state.pixels.w, h: state.pixels.h, env: state.pixels.env, sky: skyStartLayout(state.pixels.w, state.pixels.h), hint: $('gameStartHint').textContent,
         cells: [...state.pixels.cells].map(c => c < 0 ? null : state.pixels.palette[c]) }));
       return generate(tool, 'Generate Pixel Track');
     },
@@ -201,6 +279,7 @@ const scenarios = [
       return fails;
     },
     async inGame(game, a, slug) {
+      if (start === 'sky') return skyView.call(this, game, a, slug);
       // start block sits at editor (-8, -8); pixel (x, y) at editor (4x, 4y)
       const dx = a.startPart.x + 8, dz = a.startPart.z + 8, { w, h, cells, env } = this.px;
       const view = await topDownShot(game, { cxM: (dx + (w - 1) * 2) * UNIT_M, czM: (dz + (h - 1) * 2) * UNIT_M, file: `${slug}-game-topdown.png` });
@@ -307,6 +386,99 @@ const scenarios = [
       return { info, fails };
     },
   })),
+  {
+    // An upright painting bigger than the screen (size 450): it stands as far away as it can while its
+    // farthest corner stays inside the game's view distance. Looked at the way a player would: the
+    // spectator camera ("/") from the spawn, turned to each corner square and the centre - all drawn,
+    // in the promised colours. (A frame picture, transparent inside, keeps it to ~5k blocks.)
+    name: 'pixel art, upright painting (size 450, bigger than the screen: looked around with the spectator camera, fog off)', noDrive: true, skipReach: true,
+    gameSettings: { FogEnabled: 'false' },
+    async build(tool) {
+      await tool.evaluate(() => switchMode('pixel'));
+      const png = path.join(OUT, 'pixel-frame-450.png');
+      await tool.evaluate(`var FRAME_SQUARE = ${FRAME_SQUARE}`);
+      fs.writeFileSync(png, Buffer.from((await tool.evaluate(drawFramePicture, 450)).split(',')[1], 'base64'));
+      await (await tool.$('#imgUpload')).uploadFile(png);
+      await setFields(tool, { pixelTarget: 'upright', uprightStyle: 'square', resValue: 450, pixelEnv: 'Summer', pixelDither: false });
+      await tool.evaluate(() => { state.pixels = null; processUpload(); });
+      await tool.waitForFunction(() => state.pixels && state.pixels.target === 'upright' && state.pixels.w === 450, { timeout: 30000 });
+      const code = await generate(tool);
+      this.px = await tool.evaluate(() => {
+        const px = state.pixels, cells = {};
+        px.cells.forEach((c, i) => { if (c >= 0 && px.palette[c].id !== null) cells[i] = px.palette[c].rgb; });
+        const lines = buildPixelLines(), pts = [];
+        for (const l of lines) if (l.id !== 92) for (let i = 0; i < l.packed.length; i += 3) pts.push([l.packed[i + 1], l.packed[i + 2], l.axis]);
+        return { w: px.w, h: px.h, lookAround: px.lookAround, fogOff: px.fogOff, warn: $('resWarn').hidden ? '' : $('resWarn').textContent, cells,
+          start: lines.find(l => l.id === 92).points[0], bottom: Math.min(...pts.map(p => p[0] - 2)), face: Math.max(...pts.map(p => p[2] === 4 ? p[1] + 1 : p[1])) };
+      });
+      return code;
+    },
+    check(a) {
+      const fails = [], blocks = Object.keys(this.px.cells).length;
+      if (a.nParts !== blocks + 1) fails.push(`expected ${blocks} blocks + 1 start, got ${a.nParts} parts`);
+      if (!this.px.lookAround) fails.push('the editor did not lay it out as bigger than the screen');
+      if (!/spectator camera/.test(this.px.warn)) fails.push(`the warning doesn't explain looking around (warning: "${this.px.warn}")`);
+      return fails;
+    },
+    async inGame(game, a, slug) {
+      const { w, h, cells, start, bottom, face } = this.px;
+      await game.evaluate(() => { window.__pt.scenes.clear(); window.__pt.renders.clear(); });
+      await gameClick(game, 'Play', { wait: 3500 });
+      await game.bringToFront();
+      await toggleSpectator(game);
+      // as the editor says: hold W for about a second (50 m/s) to move off the start block (it hides the
+      // bottom of the picture). The camera moves per drawn frame: hold it until it has gone 40 m.
+      const z0 = (await screenCamera(game)).pos[2];
+      await game.keyboard.down('KeyW');
+      for (const t0 = Date.now(); Date.now() - t0 < 30000 && z0 - (await screenCamera(game)).pos[2] < 40;) await sleep(30);
+      await game.keyboard.up('KeyW'); await sleep(300);
+      const d = [a.startPart.x - start.x, a.startPart.y - start.y, a.startPart.z - start.z];
+      // pixel (column x, row r from the bottom) → world metres, on the picture's front face
+      const world = (x, r) => [(-2 * w + 4 * x + 2 + d[0]) * UNIT_M, (bottom + 4 * r + 2 + d[1]) * UNIT_M, (face + d[2]) * UNIT_M];
+      const S = FRAME_SQUARE, targets = { 'top left': [0, h - S], 'top right': [w - S, h - S], 'bottom left': [0, 0], 'bottom right': [w - S, 0], centre: [Math.round((w - S) / 2), Math.round((h - S) / 2)] };
+      const fails = [], notes = [];
+      let far = 0;
+      // look at the middle of a square (6 × 6 pixels well inside it): mean on-screen colour vs promised.
+      // Far away a pixel is about one screen pixel and the block texture shimmers, so compare averages.
+      const look = async (name, [x0, r0]) => {
+        const aim = world(x0 + S / 2, r0 + S / 2);
+        await game.evaluate(p => {
+          const c = [...window.__pt.renders.values()].filter(r => !r.target).sort((a, b) => b.frame - a.frame)[0].camera;
+          c.lookAt(p[0], p[1], p[2]);
+        }, aim);
+        await sleep(500);
+        const { img, cam } = await cleanShot(game, path.join(OUT, `${slug}-look-${name.replace(/ /g, '-')}.png`));
+        far = cam.far;
+        const got = [0, 0, 0], want = [0, 0, 0];
+        let n = 0;
+        for (let x = x0 + S / 2 - 3; x < x0 + S / 2 + 3; x++) for (let r = r0 + S / 2 - 3; r < r0 + S / 2 + 3; r++) {
+          const rgb = cells[(h - 1 - r) * w + x];
+          if (!rgb) continue;
+          const [sx, sy] = project(cam, world(x, r));
+          const g = samplePixels(img, sx, sy, 1).rgb;
+          for (let k = 0; k < 3; k++) { got[k] += g[k]; want[k] += rgb[k]; }
+          n++;
+        }
+        const err = n ? Math.max(...got.map((v, k) => Math.abs(v - want[k]) / n)) : Infinity;
+        return { dist: Math.hypot(aim[0] - cam.pos[0], aim[1] - cam.pos[1], aim[2] - cam.pos[2]), err, got: got.map(v => Math.round(v / n)) };
+      };
+      for (const [name, at] of Object.entries(targets)) {
+        const { dist, err, got } = await look(name, at);
+        notes.push(`${name} ${Math.round(dist)} m: error ${err.toFixed(1)}`);
+        // drawn: white-ish (the sky behind is ~200 off). At ~1 screen pixel per block the block texture's darker
+        // speckles are not filtered away, so the average of a white square comes out up to ~45 below white.
+        if (err > 50) fails.push(`${name} of the picture not drawn as promised when the spectator camera looks at it (${Math.round(dist)} m away; mean colour ${got}, ${err.toFixed(0)}/255 off)`);
+        if (name !== 'centre' && dist > far) fails.push(`${name} is ${Math.round(dist)} m away, past the camera's ${far} m view distance`);
+        if (name.startsWith('top') && dist < 0.9 * far) fails.push(`${name} is only ${Math.round(dist)} m away: the picture could stand farther back`);
+      }
+      // control: 800 m farther back the top corners are out of range, so the test can tell drawn from not drawn
+      await game.evaluate(() => { const c = [...window.__pt.renders.values()].filter(r => !r.target).sort((a, b) => b.frame - a.frame)[0].camera; c.position.z += 800; });
+      const ctl = await look('top right from 800 m back', targets['top right']);
+      notes.push(`control: top right from 800 m back (${Math.round(ctl.dist)} m) error ${ctl.err.toFixed(1)}`);
+      if (ctl.dist > far && ctl.err <= 100) fails.push(`control failed: the top right corner still looks drawn from ${Math.round(ctl.dist)} m, past the view distance - the test can't tell`);
+      return { info: `view distance ${far} m; ${notes.join('; ')}`, fails };
+    },
+  },
   ...[['auto', false, 48], ['Desert', true, 48], ['auto', false, 'max']].map(([envChoice, dither, res]) => ({
     // Pixel art for the game's MAP PREVIEW (the picture on a track's page). The editor's prediction is
     // compared pixel-for-pixel with the preview the game itself draws for the generated track.

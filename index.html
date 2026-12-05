@@ -66,6 +66,7 @@
       <summary>…or paste the KML text</summary>
       <textarea id="kmlInput" placeholder="&lt;?xml version=&quot;1.0&quot; ..." spellcheck="false" aria-label="KML text"></textarea>
     </details>
+    <p class="hint warn-hint" id="kmlWarn" role="status" hidden></p>
   </section>
 
   <section class="sec">
@@ -255,6 +256,15 @@
         </select>
       </label>
       <p class="hint" id="uprightHint">Square: one tipped block per pixel. Fine rows: flat blocks stacked, each pixel 4× wider than tall, for 4× the detail up and down (and 4× the blocks). The sun is aimed at the picture at the angle that matches the image best.</p>
+    </div>
+    <div class="only-game" hidden>
+      <label class="field up-field"><span>Start</span>
+        <select id="gameStart" class="seg-src" aria-label="Where the car starts">
+          <option value="sky">Above the centre</option>
+          <option value="side">Beside it</option>
+        </select>
+      </label>
+      <p class="hint" id="gameStartHint"></p>
     </div>
     <div class="only-preview">
       <label class="slider"><span>Search</span><input type="range" id="pixelOptimizeSec" min="0" max="60" value="5" step="1"><output id="pixelOptimizeSecVal"></output></label>

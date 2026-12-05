@@ -70,10 +70,13 @@ function haversineM(lon1, lat1, lon2, lat2) {
 }
 
 /** Convert lon/lat coordinates to local metres (x = east, z = north) relative to the first point. */
+/** Longitude change from a to b in degrees, the short way round (-180..180): east is positive. */
+function lonDelta(a, b) { return ((b - a) % 360 + 540) % 360 - 180; }
+
 function toLocal(coords) {
   const o = coords[0];
   return coords.map(c => ({
-    x: haversineM(o.lon, o.lat, c.lon, o.lat) * (c.lon >= o.lon ? 1 : -1),
+    x: haversineM(o.lon, o.lat, c.lon, o.lat) * (lonDelta(o.lon, c.lon) >= 0 ? 1 : -1),
     z: haversineM(o.lon, o.lat, o.lon, c.lat) * (c.lat >= o.lat ? 1 : -1),
     alt: c.alt,
   }));

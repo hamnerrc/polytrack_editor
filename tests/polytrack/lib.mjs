@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const OUT = path.join(HERE, 'out');
 export const GAME_URL = process.env.POLYTRACK_URL || 'https://app-polytrack.kodub.com/0.6.3/';
+/** The game's online services (leaderboards, accounts): blocked in every test browser. */
+export const GAME_SERVERS = ['*://vps.kodub.com/*', '*://*.vps.kodub.com/*'];
 export const TOOL_URL = process.env.TOOL_URL || 'file://' + path.resolve(HERE, '../../index.html');
 const CHROME = process.env.CHROME_PATH || [
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
@@ -117,8 +119,25 @@ export async function openGame(browser, { settings } = {}) {
   await page.evaluateOnNewDocument(s => {
     if (s) localStorage.setItem('polytrack_v5_prod_settings', JSON.stringify(Object.entries(s)));
     else localStorage.removeItem('polytrack_v5_prod_settings');
+    // Keep the messages the game sends its physics worker (for the bot's own copy of the simulation,
+    // sim.mjs): Init (all part meshes, sent at startup) and the latest CreateCar (track + terrain, on Play)
+    window.__simMsgs = {};
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (m, ...rest) {
+      if (m && typeof m === 'object') {
+        // cloned now: the game may transfer the buffers to the worker, which empties them here
+        if (Array.isArray(m.trackParts)) window.__simMsgs.init = structuredClone(m);
+        else if (typeof m.trackData === 'string' && m.mountainVertices && m.carRecording == null) window.__simMsgs.create = structuredClone(m);
+      }
+      return post.call(this, m, ...rest);
+    };
   }, settings || null);
   page.on('pageerror', e => console.log('  [game pageerror]', e.message));
+  // Never talk to the game's server: test runs (and the bot) must not submit times to the public
+  // leaderboards or create accounts. Importing and playing tracks works offline.
+  const cdp = await page.target().createCDPSession();
+  await cdp.send('Network.enable');
+  await cdp.send('Network.setBlockedURLs', { urls: GAME_SERVERS });
   await page.goto(GAME_URL, { waitUntil: 'networkidle2', timeout: 120000 });
   const ok = await page.evaluate(() => {
     self.webpackChunk.push([[Symbol('probe')], {}, req => { window.__req = req; }]);
@@ -236,6 +255,8 @@ export async function importTrack(game, code) {
     if (bs.includes('Import')) break;
     if (bs.includes('Exit')) await gameClick(game, 'Exit', { exact: true });
     else if (bs.includes('Back')) await gameClick(game, 'Back', { exact: true });
+    else if (!bs.length && i === 1) { await game.keyboard.press('Escape'); await sleep(700); }   // e.g. still playing
+    else if (!bs.length && i === 2) { await game.keyboard.press('Slash'); await sleep(700); }    // spectator camera hides the menus
     else await sleep(500);
   }
   await gameClick(game, 'Import', { exact: true });
@@ -355,7 +376,70 @@ export async function drive(game, { route = null, timeoutMs = 90000, maxSpeed = 
   return result;
 }
 
+/**
+ * The messages the game sent its physics worker, for sim.mjs: { init, create } (typed arrays as
+ * { $f32: base64 }; revive with sim.mjs revive()). `create` is the last track played.
+ */
+export async function captureSim(game) {
+  return game.evaluate(() => {
+    const enc = v => {
+      if (v instanceof Float32Array) { let s = ''; const b = new Uint8Array(v.buffer, v.byteOffset, v.byteLength); for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return { $f32: btoa(s) }; }
+      if (ArrayBuffer.isView(v)) throw new Error('unexpected typed array in a simulation message');
+      if (Array.isArray(v)) return v.map(enc);
+      if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, enc(x)]));
+      return v;
+    };
+    const m = window.__simMsgs || {};
+    return { init: m.init ? enc(m.init) : null, create: m.create ? enc(m.create) : null };
+  });
+}
+
 export async function screenshot(page, name) { await page.screenshot({ path: path.join(OUT, name) }); }
+
+// ── The camera the player sees through ─────────────────────────────────────
+/** The camera that last drew a scene to the screen (the game keeps several): matrices, position, far plane. */
+export async function screenCamera(game) {
+  return game.evaluate(() => {
+    const c = [...window.__pt.renders.values()].filter(r => !r.target).sort((a, b) => b.frame - a.frame)[0].camera;
+    c.updateMatrixWorld();
+    const m = c.matrixWorld.elements;
+    return { id: c.uuid, w: innerWidth, h: innerHeight, view: [...c.matrixWorldInverse.elements], proj: [...c.projectionMatrix.elements],
+      pos: [m[12], m[13], m[14]], fwd: [-m[8], -m[9], -m[10]], far: c.far, fov: c.fov };
+  });
+}
+/** [screen x, screen y, depth along the view] of a world point (metres) seen by a screenCamera() result. */
+export function project(cam, [x, y, z]) {
+  const mul = (m, v) => [0, 1, 2, 3].map(i => m[i] * v[0] + m[4 + i] * v[1] + m[8 + i] * v[2] + m[12 + i] * v[3]);
+  const v = mul(cam.view, [x, y, z, 1]), c = mul(cam.proj, v);
+  return [(c[0] / c[3] + 1) / 2 * cam.w, (1 - c[1] / c[3]) / 2 * cam.h, -v[2]];
+}
+/** Switch the spectator camera off again ("/"), back to the car's camera and the game's buttons. */
+export async function leaveSpectator(game) {
+  await game.keyboard.press('Slash');
+  await game.waitForFunction(() => [...document.querySelectorAll('#ui button')].some(b => b.offsetParent), { timeout: 10000, polling: 200 }).catch(() => {});
+}
+/** While playing: switch to the game's spectator camera with the "/" key, as a player does. */
+export async function toggleSpectator(game) {
+  const before = (await screenCamera(game)).id;
+  await game.keyboard.press('Slash');
+  await game.waitForFunction(id => [...window.__pt.renders.values()].filter(r => !r.target).sort((a, b) => b.frame - a.frame)[0].camera.uuid !== id,
+    { timeout: 10000, polling: 100 }, before).catch(() => { throw new Error('the spectator camera did not switch on ("/")'); });
+  await sleep(300);
+}
+/** Screenshot with the HUD hidden; returns the decoded image and the camera that drew it (once it holds still). */
+export async function cleanShot(game, file) {
+  await game.evaluate(() => { document.getElementById('ui').style.visibility = 'hidden'; });
+  let cam;
+  for (let tries = 0; tries < 8; tries++) {
+    const before = await screenCamera(game);
+    await sleep(300);
+    await game.screenshot({ path: file });
+    cam = await screenCamera(game);
+    if (cam.view.every((v, i) => Math.abs(v - before.view[i]) < 1e-4)) break;
+  }
+  await game.evaluate(() => { document.getElementById('ui').style.visibility = ''; });
+  return { img: decodePng(fs.readFileSync(file)), cam };
+}
 
 // ── Looking at a track from above ──────────────────────────────────────────
 /**

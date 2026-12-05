@@ -1,0 +1,342 @@
+// Stress test of the editor: hostile inputs, rapid changes, extreme sizes, in every mode.
+// After each step: no JS errors, page responsive, code matches the state, the game's importer
+// accepts the code (no part below ground, no overlaps where it matters), no page overflow.
+import fs from 'node:fs';
+import path from 'node:path';
+import { launch, openTool, openGame, setFields, sleep, OUT } from './lib.mjs';
+
+const S = path.join(OUT, 'stress');
+fs.mkdirSync(S, { recursive: true });
+const only = process.argv[2] || '';
+const GAME_DECODE_MAX = 300000;   // characters
+const browser = await launch({ protocolTimeout: 900000 });
+const game = await openGame(browser);
+const tool = await openTool(browser);
+await tool.setViewport({ width: 1280, height: 800 });
+const consoleErrors = [];
+tool.on('console', m => { if (m.type() === 'error') consoleErrors.push(m.text().slice(0, 200)); });
+const issues = [];
+let step = '';
+const issue = msg => { issues.push(`[${step}] ${msg}`); console.log(`  ✗ [${step}] ${msg}`); };
+
+/** Wait for the code to catch up (and the map-preview planner to finish), with a time limit. */
+async function settle(limit = 60000) {
+  const t0 = Date.now();
+  try {
+    await tool.waitForFunction(() => codeIsCurrent() && !(state.mode === 'pixel' && state.pixels && state.pixels.optimizing), { timeout: limit, polling: 200 });
+  } catch {
+    issue(`did not settle within ${limit / 1000} s`);
+    const why = await tool.evaluate(() => ({ wanted: codeGen.wanted, done: codeGen.done, log: $('logBox').textContent,
+      debug: [...$('debugLog').children].slice(-10).map(e => e.textContent) })).catch(e => 'page not answering: ' + e.message);
+    console.log('    state: ' + JSON.stringify(why));
+  }
+  return Date.now() - t0;
+}
+/** Decode with the game: part count, lowest tile, overlaps (counted for up to 300k parts). */
+async function decode(code) {
+  return game.evaluate(code => {
+    const { Track, partConfig } = window.__pt;
+    let res;
+    try { res = Track.fromExportString(code); } catch (e) { return { decoded: false, error: e.message }; }
+    if (!res) return { decoded: false };
+    let n = 0, minY = Infinity, starts = 0, overlaps = 0;
+    let total = 0; res.trackData.forEachPart(() => total++);
+    const occ = new Set(), big = total > 200000;   // overlap check only for tracks of up to 200k parts
+    res.trackData.forEachPart((x, y, z, id, rot, axis, color, cp, start) => {
+      n++; if (start != null) starts++;
+      partConfig(id).tiles.rotated(rot, axis).forEach((tx, ty, tz) => {
+        if (y + ty < minY) minY = y + ty;
+        if (big) return;
+        const k = (x + tx) + ',' + (y + ty) + ',' + (z + tz);
+        if (occ.has(k)) overlaps++; else occ.add(k);
+      });
+    });
+    return { decoded: true, n, minY, starts, overlaps };
+  }, code);
+}
+async function checkErrors() {
+  if (tool.toolErrors.length) { issue('JS errors: ' + [...new Set(tool.toolErrors)].join(' | ')); tool.toolErrors.length = 0; }
+  if (consoleErrors.length) { issue('console errors: ' + [...new Set(consoleErrors)].slice(0, 5).join(' | ')); consoleErrors.length = 0; }
+  const o = await tool.evaluate(() => ({ sw: document.scrollingElement.scrollWidth, w: innerWidth, sh: document.scrollingElement.scrollHeight, h: innerHeight }));
+  if (o.sw > o.w + 1) issue(`page wider than the window (${o.sw} > ${o.w})`);
+  if (o.sh > o.h + 1 && o.w > 820) issue(`page taller than the window (${o.sh} > ${o.h})`);
+}
+/** Check the current code against the game; expect: { parts, starts, noOverlap }. */
+async function checkCode(expect = {}) {
+  const { code, log } = await tool.evaluate(() => ({ code: state.code, log: $('logBox').textContent }));
+  if (!code) { if (!expect.none) issue(`no code (log: "${log}")`); return null; }
+  if (expect.none) issue('expected no code, got one');
+  // The game's decoder needs many minutes (and lots of memory) for codes this big; this machine has
+  // 8 GB, and the computer crashed once while the game held a 262k-part track. Check those in the editor only.
+  if (code.length > GAME_DECODE_MAX) { console.log(`    (code ${code.length.toLocaleString()} characters: not decoded by the game)`); return { decoded: 'skipped' }; }
+  const d = await decode(code);
+  if (!d.decoded) { issue(`game rejects the code${d.error ? ': ' + d.error : ''}`); return d; }
+  if (d.minY < 0) issue(`a part reaches below ground (lowest tile y ${d.minY})`);
+  if (expect.parts != null && d.n !== expect.parts) issue(`code has ${d.n} parts, expected ${expect.parts}`);
+  if (expect.starts != null && d.starts !== expect.starts) issue(`code has ${d.starts} starts, expected ${expect.starts}`);
+  if (expect.noOverlap && d.overlaps) issue(`${d.overlaps} overlapping tiles`);
+  return d;
+}
+const assertOption = (id, v) => tool.evaluate((id, v) => { if (![...document.getElementById(id).options].some(o => o.value === String(v))) throw new Error('#' + id + ' has no option ' + v); }, id, v);
+const setVal = (id, v, ev) => tool.evaluate((id, v, ev) => { const e = document.getElementById(id); e.value = v; e.dispatchEvent(new Event(ev || (e.type === 'range' ? 'input' : 'change'), { bubbles: true })); }, id, v, ev);
+const timed = async (label, fn) => { const t = Date.now(); const r = await fn(); const ms = Date.now() - t; if (ms > 20000) issue(`${label} took ${(ms / 1000).toFixed(1)} s`); return [r, ms]; };
+
+// ── Images ─────────────────────────────────────────────────────────────────
+async function makeImage(name, w, h, kind) {
+  const url = await tool.evaluate((w, h, kind) => {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const x = c.getContext('2d');
+    if (kind === 'transparent') { /* nothing */ }
+    else if (kind === 'noise') { const d = x.createImageData(w, h); for (let i = 0; i < d.data.length; i++) d.data[i] = (i % 4 === 3) ? 255 : Math.random() * 256; x.putImageData(d, 0, 0); }
+    else if (kind === 'halfalpha') { const g = x.createLinearGradient(0, 0, w, 0); g.addColorStop(0, 'rgba(255,0,0,0)'); g.addColorStop(1, 'rgba(0,0,255,1)'); x.fillStyle = g; x.fillRect(0, 0, w, h); }
+    else { const g = x.createLinearGradient(0, 0, w, h); g.addColorStop(0, '#f00'); g.addColorStop(.5, '#0f0'); g.addColorStop(1, '#00f'); x.fillStyle = g; x.fillRect(0, 0, w, h); x.fillStyle = '#fff'; x.fillRect(w / 4, h / 4, w / 2, h / 2); }
+    return c.toDataURL('image/png');
+  }, w, h, kind);
+  const f = path.join(S, name);
+  fs.writeFileSync(f, Buffer.from(url.split(',')[1], 'base64'));
+  return f;
+}
+async function upload(file) {
+  tool.toolErrors.length = 0;
+  await tool.evaluate(() => { state.pixels = null; });
+  await (await tool.$('#imgUpload')).uploadFile(file);
+  await sleep(500);
+}
+async function pixelState() {
+  return tool.evaluate(() => state.pixels && {
+    w: state.pixels.w, h: state.pixels.h, target: state.pixels.target, parts: pixelPartCount(),
+    filled: [...state.pixels.cells].filter(c => c >= 0 && state.pixels.palette[c].id !== null).length,
+    res: +$('resValue').value, slider: +$('resRange').value,
+  });
+}
+/** Expected part count of the code for the current pixel state. */
+async function pixelExpect() {
+  const p = await pixelState();
+  if (!p) return { none: true };
+  if (p.target === 'preview') return { parts: p.parts };
+  return { parts: p.filled + (p.filled ? 1 : 0), starts: p.filled ? 1 : 0 };
+}
+
+async function pixelTests() {
+  await tool.evaluate(() => switchMode('pixel'));
+  const imgs = {
+    one: await makeImage('one.png', 1, 1, 'grad'),
+    tiny: await makeImage('tiny.png', 3, 2, 'grad'),
+    wide: await makeImage('wide.png', 4000, 10, 'grad'),
+    tall: await makeImage('tall.png', 10, 3000, 'grad'),
+    trans: await makeImage('trans.png', 64, 64, 'transparent'),
+    half: await makeImage('half.png', 128, 128, 'halfalpha'),
+    noise: await makeImage('noise.png', 512, 512, 'noise'),
+    huge: await makeImage('huge.png', 6000, 6000, 'grad'),
+  };
+  const bad = path.join(S, 'bad.png'); fs.writeFileSync(bad, Buffer.from(Array.from({ length: 5000 }, () => Math.random() * 256 | 0)));
+  const txt = path.join(S, 'notes.txt'); fs.writeFileSync(txt, 'hello, not an image');
+  for (const target of ['preview', 'game', 'upright']) {
+    for (const [name, f] of Object.entries(imgs)) {
+      step = `pixel ${target} ${name}`;
+      await upload(f);
+      await setFields(tool, { pixelTarget: target, pixelOptimizeSec: 1 });
+      await settle(90000);
+      await checkCode(await pixelExpect());
+      await checkErrors();
+      console.log(`  · ${step}: ${JSON.stringify(await pixelState())}`);
+    }
+    for (const f of [bad, txt]) {
+      step = `pixel ${target} ${path.basename(f)}`;
+      await upload(f);
+      await sleep(1500);
+      const msg = await tool.evaluate(() => $('logBox').textContent);
+      await checkErrors();
+      console.log(`  · ${step}: log "${msg}"`);
+    }
+  }
+  // rapid slider: many input events without waiting, then the final value must win
+  for (const target of ['preview', 'game', 'upright']) {
+    step = `pixel ${target} rapid slider`;
+    await upload(imgs.noise);
+    await setFields(tool, { pixelTarget: target, pixelOptimizeSec: 1 });
+    await settle(60000);
+    await tool.evaluate(() => { const e = $('resRange'); for (let v = 8; v <= 300; v += 7) { e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); } e.value = 77; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); });
+    await settle(60000);
+    const p = await pixelState();
+    if (Math.max(p.w, p.h) !== 77) issue(`after rapid slider moves the picture is ${p.w}×${p.h}, expected 77 on the long side`);
+    await checkCode(await pixelExpect());
+    await checkErrors();
+    // switch targets rapidly while the planner runs
+    step = `pixel rapid target switches from ${target}`;
+    await tool.evaluate(() => { for (const t of ['preview', 'game', 'upright', 'preview', 'upright', 'game', 'preview']) { const e = $('pixelTarget'); e.value = t; e.dispatchEvent(new Event('change', { bubbles: true })); } });
+    await settle(90000);
+    const q = await pixelState();
+    if (q.target !== 'preview') issue(`target ended as ${q.target}, expected preview`);
+    await checkCode(await pixelExpect());
+    await checkErrors();
+  }
+  // the number box: hostile values
+  step = 'pixel size box';
+  await upload(imgs.noise);
+  await setFields(tool, { pixelTarget: 'game' });
+  for (const v of ['0', '-5', '99999', '', 'abc', '3.7', '1e3']) {
+    await setVal('resValue', v, 'change');
+    await settle(60000);
+    const p = await pixelState();
+    console.log(`  · size box "${v}" → box ${p.res}, slider ${p.slider}, picture ${p.w}×${p.h}`);
+    if (Math.max(p.w, p.h) !== p.res) issue(`size box "${v}": box says ${p.res} but the picture is ${p.w}×${p.h}`);
+    if (p.res < 4 || p.res > 2048 || !Number.isInteger(p.res)) issue(`size box "${v}" left an invalid size ${p.res}`);
+    await checkCode(await pixelExpect());
+  }
+  await checkErrors();
+  // offsets: extreme values
+  for (const target of ['game', 'upright', 'preview']) for (const [ox, oy, oz] of [[0, -500, 0], [1000000, 0, -1000000], [2e9, 2e9, 2e9], ['abc', '', '1e400']]) {
+    step = `pixel ${target} offsets ${ox},${oy},${oz}`;
+    await setFields(tool, { pixelTarget: target, resValue: 24, offsetX: ox, offsetY: oy, offsetZ: oz });
+    await settle(60000);
+    await checkCode(await pixelExpect());
+    await checkErrors();
+  }
+  await setFields(tool, { offsetX: 0, offsetY: 0, offsetZ: 0 });
+  // option combinations
+  step = 'pixel option combinations';
+  for (const target of ['preview', 'game', 'upright']) for (const env of ['auto', 'Summer', 'Winter', 'Desert']) for (const dither of [false, true]) {
+    await setFields(tool, { pixelTarget: target, pixelEnv: env, pixelDither: dither, resValue: 40, pixelOptimizeSec: 1 });
+    if (target === 'upright') await setFields(tool, { uprightStyle: dither ? 'rows' : 'square' });
+    await settle(60000);
+    await checkCode(await pixelExpect());
+  }
+  await checkErrors();
+  // biggest sizes
+  for (const [target, res, style] of [['game', 2048], ['upright', 366, 'square'], ['upright', 512, 'rows'], ['preview', 1024]]) {
+    step = `pixel ${target}${style ? ' ' + style : ''} size ${res}`;
+    await upload(imgs.huge);
+    await setFields(tool, { pixelTarget: target, pixelDither: true, pixelOptimizeSec: 2 });
+    if (style) await setFields(tool, { uprightStyle: style });
+    const [, ms] = await timed(step, async () => { await setVal('resValue', res, 'change'); return settle(300000); });
+    const p = await pixelState();
+    const heap = await tool.evaluate(() => performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1e6) : -1);
+    console.log(`  · ${step}: ${p.w}×${p.h}, ${p.parts} parts, ${(ms / 1000).toFixed(1)} s, heap ${heap} MB, code ${(await tool.evaluate(() => state.code.length)).toLocaleString()} chars`);
+    await checkCode(await pixelExpect());
+    await checkErrors();
+  }
+}
+
+// ── Builder ────────────────────────────────────────────────────────────────
+async function builderTests() {
+  await tool.evaluate(() => switchMode('build'));
+  const recipes = ['', '   ', 'S', 'S0', 'S-5', 'S99999', 'X3', '(S2', 'S2)', '((S1 L1)x2)x3', '(S1)x100000', 'L9', 'R0', 'U100', 'D100', '🚗🚗', 'S1'.repeat(3000),
+    'S10 R3 U1 S5 D1 (L2 S4)x3', 'S1 G1 S1 G100 S1', 'C S1 C C', 'L1 L1 L1 L1 L1 L1 L1 L1', 'R5 R5 R5 R5', 's3 r2 u1', 'S3,R2;U1', 'S 3 R 2', '(S1)x0', '(S1)x-1', '(S1)x', 'x3', ')(', '((((((((S1))))))))',
+    Array.from({ length: 2000 }, (_, i) => 'SLRUD'[i % 5] + (1 + i % 3)).join(' ')];
+  for (const style of ['road', 'plane']) for (const r of recipes) {
+    step = `build ${style} recipe "${r.length > 40 ? r.slice(0, 40) + '…(' + r.length + ')' : r}"`;
+    await setFields(tool, { buildStyle: style });
+    const [, ms] = await timed(step, async () => { await tool.evaluate(r => setRecipe(r), r); return settle(60000); });
+    const info = await tool.evaluate(() => ({ msg: $('buildMsg').textContent, code: !!state.code, pieces: build?.pieces?.length }));
+    const d = info.code ? await checkCode({ noOverlap: false }) : null;
+    console.log(`  · ${step}: ${ms} ms, msg "${info.msg.slice(0, 80)}", ${d ? d.n + ' parts' : 'no code'}`);
+    await checkErrors();
+  }
+  // random tracks
+  for (const [len, curves, hills, style, width] of [[1, 0, 0, 'road', 1], [10, 1, 1, 'road', 1], [300, .5, .3, 'road', 1], [300, .5, .3, 'plane', 5], [3000, 1, 1, 'road', 1], [3000, .2, 1, 'plane', 3], [20000, .5, .5, 'road', 1]]) {
+    for (const seed of [1, 7, 12345]) {
+      step = `build random len ${len} curves ${curves} hills ${hills} ${style} w${width} seed ${seed}`;
+      await setFields(tool, { buildStyle: style, rndLen: len, rndSeed: seed, rndCurves: curves, rndHills: hills });
+      if (style === 'plane') await setFields(tool, { buildWidth: width });
+      const [, ms] = await timed(step, async () => { await tool.evaluate(() => randomTrack(false)); return settle(120000); });
+      const info = await tool.evaluate(() => ({ msg: $('buildMsg').textContent }));
+      const d = await checkCode({ starts: 1, noOverlap: true });
+      console.log(`  · ${step}: ${ms} ms, ${d?.n} parts, msg "${info.msg.slice(0, 60)}"`);
+      await checkErrors();
+    }
+  }
+  // extra blocks: every 10th block type, then big counts
+  const opts = await tool.evaluate(() => [...$('exBlock').options].map(o => o.value));
+  const picks = [...opts.filter((_, i) => i % 10 === 0).map(v => [v, 1, 1, 1]), [opts[0], 500, 1, 1], [opts[0], 500, 500, 1]];
+  for (const [id, ne, nn, ny] of picks) {
+    step = `build extra #${id} ${ne}×${nn}×${ny}`;
+    await tool.evaluate(() => setRecipe('S3 L2 S3'));
+    await setFields(tool, { exBlock: id, exE: 3, exN: 2, exY: 0, exCountE: ne, exCountN: nn, exCountY: ny });
+    const [, ms] = await timed(step, async () => { await tool.evaluate(() => addExtra()); return settle(120000); });
+    const d = await checkCode({ starts: 1 });
+    console.log(`  · ${step}: ${ms} ms, ${d?.n} parts`);
+    await checkErrors();
+    await tool.evaluate(() => { build.extras.length = 0; rebuildTrack(); });
+  }
+}
+
+// ── KML ────────────────────────────────────────────────────────────────────
+async function kmlTests() {
+  await tool.evaluate(() => switchMode('kml'));
+  const kmlDoc = coords => `<?xml version="1.0"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><Placemark><LineString><coordinates>${coords}</coordinates></LineString></Placemark></Document></kml>`;
+  const line = (n, f) => Array.from({ length: n }, (_, i) => f(i).join(',')).join(' ');
+  const cases = {
+    'not xml': 'this is not xml <<<',
+    'empty kml': '<kml></kml>',
+    'no coordinates': kmlDoc(''),
+    'one point': kmlDoc('-122.08,37.42,0'),
+    'two same points': kmlDoc('-122.08,37.42,0 -122.08,37.42,0'),
+    'short line': kmlDoc(line(2, i => [-122.08 + i * 0.001, 37.42, 0])),
+    'circle 50 pts': kmlDoc(line(51, i => [-122.08 + 0.003 * Math.cos(i / 50 * 2 * Math.PI), 37.42 + 0.003 * Math.sin(i / 50 * 2 * Math.PI), 0])),
+    'zigzag hairpins': kmlDoc(line(40, i => [-122.08 + i * 0.0002, 37.42 + (i % 2) * 0.002, 0])),
+    'long 20000 pts': kmlDoc(line(20000, i => [-122.08 + i * 0.00002, 37.42 + 0.002 * Math.sin(i / 300), 0])),
+    '1000 km': kmlDoc(line(3, i => [-122 + i * 5, 37.42, 0])),
+    'antimeridian': kmlDoc('179.999,10,0 -179.999,10,0 -179.99,10.01,0'),
+    'pole': kmlDoc(line(5, i => [i * 0.01, 89.999, 0])),
+    'garbage numbers': kmlDoc('a,b,c 1,2 NaN,NaN,0 -122.08,37.42'),
+    'stray point in the middle': kmlDoc(line(40, i => i === 17 ? [2.35, 48.85, 0] : [-122.08 + i * 0.0005, 37.42, 0])),
+    'stray first point': kmlDoc('0,0,0 ' + line(40, i => [-122.08 + i * 0.0005, 37.42 + 0.0002 * i, 0])),
+    'altitudes': kmlDoc(line(30, i => [-122.08 + i * 0.0005, 37.42, i * 50])),
+  };
+  for (const elev of [false, true]) for (const [name, txt] of Object.entries(cases)) {
+    step = `kml ${name}${elev ? ' +elevation' : ''}`;
+    const f = path.join(S, name.replace(/\W+/g, '_') + '.kml');
+    fs.writeFileSync(f, txt);
+    await setFields(tool, { useElevation: elev });
+    tool.elevation = (e, n) => 30 * Math.sin(e / 200);
+    const [, ms] = await timed(step, async () => {
+      if (elev) await (await tool.$('#fileInput')).uploadFile(f);   // as a file
+      else await setFields(tool, { kmlInput: txt });                 // pasted
+      await sleep(900);
+      return settle(120000);
+    });
+    const info = await tool.evaluate(() => ({ log: $('logBox').textContent, code: !!state.code, warn: $('kmlWarn').hidden ? '' : $('kmlWarn').textContent }));
+    const d = info.code ? await checkCode({ starts: 1 }) : null;
+    console.log(`  · ${step}: ${ms} ms, ${d?.n ? d.n + ' parts' + (d.overlaps ? `, ${d.overlaps} overlapping tiles` : '') : d ? 'code' : 'no code'}, log "${info.log.slice(0, 90)}"${info.warn ? `, warning "${info.warn.slice(0, 160)}"` : ''}`);
+    if (/stray/.test(name) && !/stray point/.test(info.warn)) issue('stray point not reported');
+    await checkErrors();
+  }
+  for (const [rw, ta] of [[1, 0], [50, 180], [-3, -10], ['', ''], [1e6, 1e6]]) {
+    step = `kml road width ${rw} turn ${ta}`;
+    await setFields(tool, { useElevation: false, roadWidth: rw, turnAngle: ta });
+    await settle(60000);
+    await checkCode({ starts: 1 });
+    await checkErrors();
+  }
+}
+
+// ── Whole page ─────────────────────────────────────────────────────────────
+async function pageTests() {
+  step = 'page mode/theme/resize churn';
+  for (let i = 0; i < 30; i++) {
+    await tool.evaluate(i => { switchMode(['kml', 'build', 'pixel'][i % 3]); if (i % 4 === 0) $('themeBtn').click(); }, i);
+    if (i % 5 === 0) await tool.setViewport({ width: [1280, 390, 1024, 800, 1920][i % 5 === 0 ? (i / 5) % 5 : 0], height: [800, 844, 600, 600, 1080][(i / 5) % 5] });
+  }
+  await tool.setViewport({ width: 1280, height: 800 });
+  await settle(60000);
+  await checkErrors();
+  step = 'page copy / download with and without code';
+  for (const m of ['kml', 'build', 'pixel']) {
+    await tool.evaluate(m => switchMode(m), m);
+    await tool.evaluate(() => { try { copyCode(); } catch (e) { console.error('copy threw ' + e.message); } });
+    await sleep(300);
+    await checkErrors();
+  }
+}
+
+const sections = { pixel: pixelTests, build: builderTests, kml: kmlTests, page: pageTests };
+for (const [name, fn] of Object.entries(sections)) {
+  if (only && !only.split(',').includes(name)) continue;
+  console.log(`\n▶ ${name}`);
+  try { await fn(); } catch (e) { issue('stress script crashed: ' + e.message.split('\n')[0]); }
+}
+await browser.close();
+console.log(`\n══ ${issues.length} issue(s) ══`);
+for (const i of issues) console.log(' - ' + i);
+fs.writeFileSync(path.join(S, 'issues.json'), JSON.stringify(issues, null, 1));

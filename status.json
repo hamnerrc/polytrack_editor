@@ -1,6 +1,6 @@
 {
- "updated": "2026-12-05T05:01:33Z",
- "eta": "2026-12-05T05:05:50Z",
+ "updated": "2026-12-05T05:08:55Z",
+ "eta": "2026-12-05T06:08:55Z",
  "state": "working",
- "message": "Test bot hardening: real-game test runs (builder, KML, 3D models), then publishing"
+ "message": "3D Model mode is live; full test run in progress"
 }

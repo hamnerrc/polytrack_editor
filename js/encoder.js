@@ -104,6 +104,9 @@ function buildBinary(lines, environment = 0, sun = 0) {
   }
 
   const xB = byteWidth(mxX), yB = byteWidth(mxY), zB = byteWidth(mxZ);
+  // the format has 2 bits per axis for the byte count: 4-byte coordinates can't be written
+  if (Math.max(xB, yB, zB) > 3)
+    throw new Error(`The track reaches ${Math.max(mxX, mxY, mxZ).toLocaleString('en-US')} units from the world's centre; PolyTrack codes hold up to 8,388,607.`);
   const ids = [...groups.keys()].sort((a, b) => a - b);
   const extra = id => (CHECKPOINT_IDS.has(id) ? 2 : 0) + (START_IDS.has(id) ? 4 : 0);
   let total = 2 + 12 + 1;

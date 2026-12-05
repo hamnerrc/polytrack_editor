@@ -41,8 +41,12 @@ Keep it current: tick tasks off, add notes about anything half-done **before** s
       Cause: Chrome stalls `new Response(stream).arrayBuffer()` after many fetches (page idle, CPU
       profile). `zlibCompress` now reads the CompressionStream directly. KML stress: 0 issues (32 cases).
 - [ ] Known, minor: zigzag hairpins closer than a block (17 m) overlap by 24 tiles with elevation on.
-- [ ] Run the pixel section: `cd tests/polytrack && node stress.mjs pixel` (keep sizes within the RAM rule;
-      codes over 300k characters are checked in the editor only).
+- [x] Pixel section (`node stress.mjs pixel`, memory watchdog stops it below 12 % free): 18 findings, fixed:
+      code briefly stale after a size change (now marked out of date at once), slider min 8 vs box min 4,
+      unreadable files got a generic error (now a clear message, previous picture kept), offsets of 2e9
+      made codes the game rejects (format holds up to 8,388,607: offsets now limited to ±1,000,000 and the
+      encoder refuses such codes with a clear message). Transparent picture: "nothing to build" is right.
+      Re-run: 0 issues.
 - [ ] Fix whatever it finds, push, re-run `node stress.mjs` (all sections).
 
 ### 2. Upright paintings past the view distance (done, live)

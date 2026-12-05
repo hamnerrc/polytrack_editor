@@ -2,6 +2,7 @@
 // After each step: no JS errors, page responsive, code matches the state, the game's importer
 // accepts the code (no part below ground, no overlaps where it matters), no page overflow.
 import fs from 'node:fs';
+import { execSync } from 'node:child_process';
 import path from 'node:path';
 import { launch, openTool, openGame, setFields, sleep, OUT } from './lib.mjs';
 
@@ -10,6 +11,21 @@ fs.mkdirSync(S, { recursive: true });
 const only = process.argv[2] || '';
 const GAME_DECODE_MAX = 300000;   // characters
 const browser = await launch({ protocolTimeout: 900000 });
+// Memory watchdog: this Mac has 8 GB and crashed once under a huge track. If macOS reports less than
+// 12 % memory free, kill the browser and stop rather than take the computer down.
+const watchdog = setInterval(() => {
+  try {
+    const free = +(/free percentage: (\d+)%/.exec(execSync('memory_pressure', { encoding: 'utf8' })) || [])[1];
+    if (free && free < 12) {
+      console.log(`\n  ✗ memory free ${free}% (step "${step}"): stopping the stress test to protect the computer`);
+      issues.push(`[${step}] memory ran low (${free}% free) - stopped`);
+      browser.process()?.kill('SIGKILL');
+      fs.writeFileSync(path.join(S, 'issues.json'), JSON.stringify(issues, null, 1));
+      process.exit(2);
+    }
+  } catch { /* memory_pressure unavailable: no watchdog */ }
+}, 3000);
+watchdog.unref();
 const game = await openGame(browser);
 const tool = await openTool(browser);
 await tool.setViewport({ width: 1280, height: 800 });
@@ -113,8 +129,9 @@ async function pixelState() {
 async function pixelExpect() {
   const p = await pixelState();
   if (!p) return { none: true };
-  if (p.target === 'preview') return { parts: p.parts };
-  return { parts: p.filled + (p.filled ? 1 : 0), starts: p.filled ? 1 : 0 };
+  // nothing to draw (e.g. a fully transparent picture): no code, and the log says why
+  if (p.target === 'preview') return p.parts ? { parts: p.parts } : { none: true };
+  return p.filled ? { parts: p.filled + 1, starts: 1 } : { none: true };
 }
 
 async function pixelTests() {
@@ -146,6 +163,7 @@ async function pixelTests() {
       await upload(f);
       await sleep(1500);
       const msg = await tool.evaluate(() => $('logBox').textContent);
+      if (!/isn't an image/.test(msg)) issue(`no clear message for a file that isn't an image (log: "${msg}")`);
       await checkErrors();
       console.log(`  · ${step}: log "${msg}"`);
     }
@@ -186,10 +204,12 @@ async function pixelTests() {
   }
   await checkErrors();
   // offsets: extreme values
-  for (const target of ['game', 'upright', 'preview']) for (const [ox, oy, oz] of [[0, -500, 0], [1000000, 0, -1000000], [2e9, 2e9, 2e9], ['abc', '', '1e400']]) {
+  for (const target of ['game', 'upright', 'preview']) for (const [ox, oy, oz] of [[0, -500, 0], [1000000, 0, -1000000], [0, 1000000, 0], [2e9, 2e9, 2e9], ['abc', '', '1e400']]) {
     step = `pixel ${target} offsets ${ox},${oy},${oz}`;
     await setFields(tool, { pixelTarget: target, resValue: 24, offsetX: ox, offsetY: oy, offsetZ: oz });
     await settle(60000);
+    const shown = await tool.evaluate(() => ['offsetX', 'offsetY', 'offsetZ'].map(id => $(id).value));
+    if (ox === 2e9 && shown.some(v => v !== '1000000')) issue(`offset 2e9 shows as ${shown}, expected the limit 1000000`);
     await checkCode(await pixelExpect());
     await checkErrors();
   }

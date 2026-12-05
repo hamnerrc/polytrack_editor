@@ -235,7 +235,7 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>
       <div id="imgName"><b>Drop an image</b> or click to choose</div>
     </div>
-    <label class="slider"><span>Size</span><input type="range" id="resRange" min="8" max="256" value="64" list="resTicks"><datalist id="resTicks"></datalist><input type="number" id="resValue" value="64" min="4" max="256" aria-label="Resolution in blocks"></label>
+    <label class="slider"><span>Size</span><input type="range" id="resRange" min="4" max="256" value="64" list="resTicks"><datalist id="resTicks"></datalist><input type="number" id="resValue" value="64" min="4" max="256" aria-label="Resolution in blocks"></label>
     <p class="hint" id="resHint">Blocks along the longest side - one block per pixel.</p>
     <p class="hint warn-hint" id="resWarn" role="status" hidden></p>
     <label class="switch-row"><span>Keep aspect ratio</span><input type="checkbox" class="switch" id="preserveAspect" checked></label>
@@ -292,11 +292,11 @@
     <details class="sec-fold">
       <summary class="sec-hd"><span class="sec-n">+</span>Position in the world</summary>
       <div class="grid3">
-        <label class="field"><span>X</span><input type="number" id="offsetX" value="0"></label>
-        <label class="field"><span>Y</span><input type="number" id="offsetY" value="0"></label>
-        <label class="field"><span>Z</span><input type="number" id="offsetZ" value="0"></label>
+        <label class="field"><span>X</span><input type="number" id="offsetX" value="0" min="-1000000" max="1000000"></label>
+        <label class="field"><span>Y</span><input type="number" id="offsetY" value="0" min="-1000000" max="1000000"></label>
+        <label class="field"><span>Z</span><input type="number" id="offsetZ" value="0" min="-1000000" max="1000000"></label>
       </div>
-      <p class="hint">In game units (1 block = 4 units).</p>
+      <p class="hint">In game units (1 block = 4 units), up to ±1,000,000.</p>
     </details>
   </section>
 

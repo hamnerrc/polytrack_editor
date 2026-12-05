@@ -165,13 +165,20 @@ function processUpload() {
   img.onload = () => {
     URL.revokeObjectURL(url);
     state.pixelImage = img;
+    state.pixelImageName = file.name;
     showTargetOptions();   // the map-preview size limit depends on the image's shape
     resampleImage();
     toast(`${state.pixels.w} × ${state.pixels.h} blocks, ${state.pixels.used.length} colours`);
   };
   img.onerror = () => {
     URL.revokeObjectURL(url);
-    reportError(new Error(`Could not load "${file.name}" as an image`));
+    // not a program error: say what to do, and keep the picture that was loaded before (if any)
+    const msg = `"${file.name}" isn't an image the browser can open. Choose a PNG, JPG, GIF or WebP file.`;
+    log(msg, 'err');
+    toast(msg);
+    $('imgDrop').classList.toggle('has-file', !!state.pixelImage);
+    $('imgName').innerHTML = state.pixelImage ? '<b></b>' : '<b>Drop an image</b> or click to choose';
+    if (state.pixelImage) $('imgName').firstChild.textContent = state.pixelImageName || 'previous image';
   };
   img.src = url;
 }
@@ -526,7 +533,7 @@ function renderPixelLegend() {
  */
 function buildPixelLines() {
   if (!state.pixels) return [];
-  const ox = int('offsetX'), oy = int('offsetY'), oz = int('offsetZ');
+  const ox = int('offsetX', 0, -OFFSET_MAX, OFFSET_MAX), oy = int('offsetY', 0, -OFFSET_MAX, OFFSET_MAX), oz = int('offsetZ', 0, -OFFSET_MAX, OFFSET_MAX);
   const { w, h, cells, palette, target } = state.pixels;
   if (target === 'upright') return uprightLines(state.pixels, ox, oy, oz);
   if (target === 'preview') {
@@ -633,6 +640,9 @@ const UPRIGHT_VIEW_DEPTH = 0.99 * UPRIGHT_FOG.far;
 // by looking around (the spectator camera, "/"), and whatever the player turns to look at must then be
 // inside the view distance in a straight line from the camera - its corners included.
 // Closest it may stand (units, camera to face): any closer and the player is pressed against it.
+// "Position in the world" limit. The game's track format stores coordinates in at most 3 bytes
+// (up to 8,388,607 units); a code past that is rejected by the game as a whole.
+const OFFSET_MAX = 1000000;
 const UPRIGHT_MIN_D = 12;
 // With more fog than this a picture is washed out: bigger pictures are made for fog off (with a warning)
 const UPRIGHT_FOG_WARN = 1 / 3;
@@ -757,7 +767,8 @@ function initPixel() {
   for (const ev of ['dragleave', 'drop']) drop.addEventListener(ev, () => drop.classList.remove('over'));
   // size: slider and number box stay in step; re-sample shortly after the last change
   let resTimer;
-  const resChanged = () => { clearTimeout(resTimer); resTimer = setTimeout(resampleImage, 120); };
+  // the code is marked out of date straight away, so nobody copies the old size's code in between
+  const resChanged = () => { clearTimeout(resTimer); resTimer = setTimeout(resampleImage, 120); if (state.pixelImage) scheduleCode('pixel', 2000); };
   $('resRange').addEventListener('input', () => { $('resValue').value = $('resRange').value; updateResWarning(); resChanged(); });
   $('resValue').addEventListener('change', () => {
     $('resValue').value = clamp(int('resValue', 64), 4, pixelMaxRes());
@@ -769,4 +780,7 @@ function initPixel() {
   $('pixelOptimizeSec').addEventListener('change', continuePlan);
   for (const id of ['pixelTrackName', 'pixelAuthor', 'offsetX', 'offsetY', 'offsetZ'])
     for (const ev of ['input', 'change']) $(id).addEventListener(ev, () => scheduleCode('pixel', 400));
+  // show the position that is really used (whole units, within the limit)
+  for (const id of ['offsetX', 'offsetY', 'offsetZ'])
+    $(id).addEventListener('change', () => { $(id).value = int(id, 0, -OFFSET_MAX, OFFSET_MAX); });
 }

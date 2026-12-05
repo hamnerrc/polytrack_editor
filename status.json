@@ -1,6 +1,6 @@
 {
- "updated": "2026-12-05T08:22:16Z",
- "eta": "2026-12-05T07:30:05Z",
+ "updated": "2026-12-05T08:25:44Z",
+ "eta": "2026-12-05T09:25:43Z",
  "state": "working",
- "message": "Textured 3D models are live. Next: text boxes instead of sliders, no size limits, shorter warnings"
+ "message": "Testing: 3D models built from slopes, curves and wedges (not just blocks); text boxes instead of sliders"
 }

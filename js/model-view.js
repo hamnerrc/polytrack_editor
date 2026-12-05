@@ -7,7 +7,7 @@
 // World coordinates are the game's units (1 block = 4 × 1 × 4 units), Y up; the car faces -Z.
 
 const modelView = (() => {
-  let gl = null, canvas = null, prog = null, loc = {}, uint32 = true;
+  let gl = null, canvas = null, prog = null, loc = {}, uint32 = true, isGL2 = false, glTextures = [];
   const objs = { blocks: null, mesh: null, ground: null, start: null };
   const cam = { az: 0.6, el: 0.42, dist: 100, target: [0, 0, 0] };
   let meshM = null, meshN = null, show = 'blocks', busyMesh = false, frame = 0, onTurn = null;
@@ -39,30 +39,41 @@ const modelView = (() => {
   const IDENT = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
   const IDENT3 = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
 
-  const VS = `attribute vec3 a_pos; attribute vec4 a_col; attribute vec3 a_nrm;
-    uniform mat4 u_mvp; uniform mat4 u_model; uniform mat3 u_nrm; varying vec3 v_col;
+  const VS = `attribute vec3 a_pos; attribute vec4 a_col; attribute vec3 a_nrm; attribute vec2 a_uv;
+    uniform mat4 u_mvp; uniform mat4 u_model; uniform mat3 u_nrm; varying vec3 v_col; varying vec2 v_uv;
     void main() {
       vec3 n = normalize(u_nrm * a_nrm);
       float shade = 0.5 + 0.5 * max(dot(n, normalize(vec3(0.35, 1.0, 0.6))), 0.0);
       v_col = a_col.rgb * min(shade, 1.0);
+      v_uv = a_uv;
       gl_Position = u_mvp * u_model * vec4(a_pos, 1.0);
     }`;
-  const FS = `precision mediump float; varying vec3 v_col; uniform float u_dim;
-    void main() { gl_FragColor = vec4(mix(v_col, vec3(0.6), u_dim), 1.0); }`;
+  const FS = `#ifdef GL_FRAGMENT_PRECISION_HIGH
+    precision highp float;
+    #else
+    precision mediump float;
+    #endif
+    varying vec3 v_col; varying vec2 v_uv; uniform float u_dim; uniform float u_useTex; uniform sampler2D u_tex;
+    void main() {
+      vec3 c = v_col;
+      if (u_useTex > 0.5) c *= texture2D(u_tex, v_uv).rgb;
+      gl_FragColor = vec4(mix(c, vec3(0.6), u_dim), 1.0);
+    }`;
 
   function init(c, opts = {}) {
     canvas = c;
     onTurn = opts.onTurn || null;
     gl = c.getContext('webgl2', { antialias: true }) || c.getContext('webgl', { antialias: true });
     if (!gl) return false;
-    if (!(typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext)) uint32 = !!gl.getExtension('OES_element_index_uint');
+    isGL2 = typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext;
+    if (!isGL2) uint32 = !!gl.getExtension('OES_element_index_uint');
     const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
     prog = gl.createProgram();
     gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS));
     gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
     gl.linkProgram(prog);
-    for (const a of ['a_pos', 'a_col', 'a_nrm']) loc[a] = gl.getAttribLocation(prog, a);
-    for (const u of ['u_mvp', 'u_model', 'u_nrm', 'u_dim']) loc[u] = gl.getUniformLocation(prog, u);
+    for (const a of ['a_pos', 'a_col', 'a_nrm', 'a_uv']) loc[a] = gl.getAttribLocation(prog, a);
+    for (const u of ['u_mvp', 'u_model', 'u_nrm', 'u_dim', 'u_useTex', 'u_tex']) loc[u] = gl.getUniformLocation(prog, u);
     gl.enable(gl.DEPTH_TEST);
     api.ok = true;
     // looking around
@@ -130,15 +141,45 @@ const modelView = (() => {
   ];
   const FACE_N = [[127, 0, 0, 0], [-127, 0, 0, 0], [0, 127, 0, 0], [0, -127, 0, 0], [0, 0, 127, 0], [0, 0, -127, 0]];
 
+  /** A mesh texture (RGBA, sides powers of two) as a WebGL texture: smoothed, repeated as the file says. */
+  function uploadTexture(t) {
+    const tx = gl.createTexture(), pot = n => (n & (n - 1)) === 0;
+    gl.bindTexture(gl.TEXTURE_2D, tx);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, t.w, t.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, t.data);
+    const full = isGL2 || (pot(t.w) && pot(t.h));   // (WebGL 1: only power-of-two sizes repeat or have mipmaps)
+    const mode = m => !full || m === 'clamp' ? gl.CLAMP_TO_EDGE : m === 'mirror' ? gl.MIRRORED_REPEAT : gl.REPEAT;
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, mode(t.wrapS));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, mode(t.wrapT));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, full ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+    if (full) gl.generateMipmap(gl.TEXTURE_2D);
+    return tx;
+  }
+
   /** The model itself (file coordinates; placed with the transform of setMeshTransform). */
   function setMesh(mesh) {
     if (!gl) return;
     freeObj(objs.mesh);
+    for (const tx of glTextures) if (tx) gl.deleteTexture(tx);
+    glTextures = (mesh.textures || []).map(t => t ? uploadTexture(t) : null);
     const T = mesh.tris.length / 9, step = Math.max(1, Math.ceil(T / 2e6));   // huge models: a sample of the triangles
-    const n = Math.ceil(T / step);
-    const pos = new Float32Array(n * 9), col = new Uint8Array(n * 12), nrm = new Int8Array(n * 12);
+    // triangles grouped by texture (one draw per texture)
+    const texOf = t => mesh.tex && mesh.has?.[t] && mesh.tex[t] >= 0 && glTextures[mesh.tex[t]] ? mesh.tex[t] : -1;
+    const order = [];
+    for (let t = 0; t < T; t += step) order.push(t);
+    if (mesh.tex) order.sort((a, b) => texOf(a) - texOf(b) || a - b);
+    const n = order.length;
+    const pos = new Float32Array(n * 9), col = new Uint8Array(n * 12), nrm = new Int8Array(n * 12), uv = mesh.tex ? new Float32Array(n * 6) : null;
+    const groups = [];
     let o = 0;
-    for (let t = 0; t < T; t += step, o++) {
+    for (const t of order) {
+      const k = texOf(t);
+      if (!groups.length || groups[groups.length - 1].tex !== k) groups.push({ tex: k, first: o, count: 0 });
+      groups[groups.length - 1].count++;
+      if (uv && k >= 0) uv.set(mesh.uvs.subarray(t * 6, t * 6 + 6), o * 6);
+      const white = k >= 0 && mesh.textures[k].useTint === false;
       const p = mesh.tris.subarray(t * 9, t * 9 + 9);
       pos.set(p, o * 9);
       const ax = p[3] - p[0], ay = p[4] - p[1], az = p[5] - p[2], bx = p[6] - p[0], by = p[7] - p[1], bz = p[8] - p[2];
@@ -146,12 +187,19 @@ const modelView = (() => {
       const l = Math.hypot(nx, ny, nz) || 1;
       nx = Math.round(nx / l * 127); ny = Math.round(ny / l * 127); nz = Math.round(nz / l * 127);
       for (let v = 0; v < 3; v++) {
-        const c = mesh.cols && mesh.has[t] ? [mesh.cols[t * 9 + v * 3], mesh.cols[t * 9 + v * 3 + 1], mesh.cols[t * 9 + v * 3 + 2]] : [190, 190, 196];
+        const c = white ? [255, 255, 255] : mesh.cols && mesh.has[t] ? [mesh.cols[t * 9 + v * 3], mesh.cols[t * 9 + v * 3 + 1], mesh.cols[t * 9 + v * 3 + 2]] : [190, 190, 196];
         col.set([c[0], c[1], c[2], 255], o * 12 + v * 4);
         nrm.set([nx, ny, nz, 0], o * 12 + v * 4);
       }
+      o++;
     }
     objs.mesh = makeObj(pos, col, nrm, null);
+    if (uv) {
+      const b = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, uv, gl.STATIC_DRAW);
+      objs.mesh.uv = b; objs.mesh.bufs.push(b);
+      objs.mesh.groups = groups;
+    }
     draw();
   }
 
@@ -230,8 +278,21 @@ const modelView = (() => {
       gl.bindBuffer(gl.ARRAY_BUFFER, o.pos); gl.enableVertexAttribArray(loc.a_pos); gl.vertexAttribPointer(loc.a_pos, 3, gl.FLOAT, false, 0, 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, o.col); gl.enableVertexAttribArray(loc.a_col); gl.vertexAttribPointer(loc.a_col, 4, gl.UNSIGNED_BYTE, true, 0, 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, o.nrm); gl.enableVertexAttribArray(loc.a_nrm); gl.vertexAttribPointer(loc.a_nrm, 3, gl.BYTE, true, 4, 0);
+      if (loc.a_uv >= 0) {
+        if (o.uv) { gl.bindBuffer(gl.ARRAY_BUFFER, o.uv); gl.enableVertexAttribArray(loc.a_uv); gl.vertexAttribPointer(loc.a_uv, 2, gl.FLOAT, false, 0, 0); }
+        else { gl.disableVertexAttribArray(loc.a_uv); gl.vertexAttrib2f(loc.a_uv, 0, 0); }
+      }
+      gl.uniform1f(loc.u_useTex, 0);
       if (o.idx) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, o.ib); gl.drawElements(gl.TRIANGLES, o.count, gl.UNSIGNED_INT, 0); }
-      else gl.drawArrays(gl.TRIANGLES, 0, o.count);
+      else if (o.groups) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.uniform1i(loc.u_tex, 0);
+        for (const g of o.groups) {
+          gl.uniform1f(loc.u_useTex, g.tex >= 0 ? 1 : 0);
+          if (g.tex >= 0) gl.bindTexture(gl.TEXTURE_2D, glTextures[g.tex]);
+          gl.drawArrays(gl.TRIANGLES, g.first * 3, g.count * 3);
+        }
+      } else gl.drawArrays(gl.TRIANGLES, 0, o.count);
     };
     drawObj(objs.ground);
     drawObj(objs.start);

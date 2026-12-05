@@ -165,7 +165,7 @@ const MODES = {
   kml:   { info: 'KML circuit · 1:1 real-world scale', labels: { A: 'KML points', B: 'Road blocks', C: 'Checkpoints', D: 'Length' } },
   build: { info: 'Track builder · pieces end to end', labels: { A: 'Pieces', B: 'Blocks', C: 'Length', D: 'Height range' } },
   pixel: { info: 'Pixel art · image to blocks',      labels: { A: 'Filled pixels', B: 'Colours', C: 'Environment', D: 'Shown in' } },
-  model: { info: '3D model · STL / 3MF / OBJ / PLY to blocks', labels: { A: 'Triangles', B: 'Blocks', C: 'Colours', D: 'Size (blocks)' } },
+  model: { info: '3D model · STL / 3MF / GLB / OBJ / PLY to blocks', labels: { A: 'Triangles', B: 'Blocks', C: 'Colours', D: 'Size (blocks)' } },
 };
 
 function switchMode(mode) {

@@ -10,6 +10,7 @@
 // Usage: node run.mjs [filter]      e.g. node run.mjs kml
 import fs from 'node:fs';
 import path from 'node:path';
+import { texturedBox, gltfBox } from './model-gen.mjs';
 import {
   launch, openTool, openGame, setFields, toolClick, generate, kml, analyze, importTrack, drive,
   screenshot, topDownShot, samplePixels, gameThumbnail, gameClick, decodePng, sleep, OUT, UNIT_M,
@@ -535,6 +536,7 @@ const scenarios = [
       expect: { 'byName.PlaneSlopeUpLong': v => v >= 2 } }),
   modelScenario('3D model: colour STL box, front view from the spawn', { size: 12, colourStyle: 'viscam' }),
   modelScenario('3D model: plain STL box spun 30 degrees, one colour', { size: 10, colourStyle: null, spin: 30, colour: 36 }),
+  modelScenario('3D model: textured GLB box, front half teal and half red from the spawn', { size: 12, textured: true }),
 ];
 
 /**
@@ -562,21 +564,35 @@ function boxSTL(colourStyle) {
   return { buf, front: [45, 148, 173] };
 }
 
+/** The same box as glTF (y up), coloured by a texture; its front (+z) is teal on the left, dark red on the right. */
+function texturedGLB() {
+  const TEAL = [45, 148, 173], RED = [102, 41, 48];
+  const box = texturedBox([2, 1.2, 1], { '+x': [54, 140, 85], '-x': [113, 59, 156], '+y': [231, 213, 159], '-y': [25, 29, 34], '+z': [TEAL, RED], '-z': [41, 54, 132] });
+  return { files: gltfBox(box, { name: 'model-box-textured' }), frontAt: f => f < 0.5 ? TEAL : RED };
+}
+
 /**
- * 3D model scenario: a generated STL loaded through the editor's file input, built from blocks; the
+ * 3D model scenario: a generated STL (or textured GLB) loaded through the editor's file input, built from blocks; the
  * game must decode the same blocks in the same colours, and from the spawn the car must look at the
  * model's front face: fully in view, in the front face's colour.
  */
-function modelScenario(name, { size, colourStyle, spin = 0, colour = null }) {
+function modelScenario(name, { size, colourStyle, spin = 0, colour = null, textured = false }) {
   return {
     name, noDrive: true, skipReach: true,
     async build(tool) {
       await tool.evaluate(() => switchMode('model'));
-      const { buf, front } = boxSTL(colourStyle);
-      this.front = front;
-      const file = path.join(OUT, `model-box-${colourStyle || 'plain'}.stl`);
-      fs.writeFileSync(file, buf);
-      await (await tool.$('#modelUpload')).uploadFile(file);
+      let paths;
+      if (textured) {
+        const { files, frontAt } = texturedGLB();
+        this.frontAt = frontAt;
+        paths = Object.entries(files).map(([n, b]) => { const f = path.join(OUT, n); fs.writeFileSync(f, b); return f; });
+      } else {
+        const { buf, front } = boxSTL(colourStyle);
+        this.frontAt = () => front;
+        paths = [path.join(OUT, `model-box-${colourStyle || 'plain'}.stl`)];
+        fs.writeFileSync(paths[0], buf);
+      }
+      await (await tool.$('#modelUpload')).uploadFile(...paths);
       await tool.waitForFunction(() => modelState.mesh && modelState.vox, { timeout: 60000 });
       await setFields(tool, { modelSizeValue: size, modelEnv: 'Summer' });
       if (spin) await tool.evaluate(s => { $('modelSpin').value = s; $('modelSpin').dispatchEvent(new Event('input')); }, spin);
@@ -599,8 +615,9 @@ function modelScenario(name, { size, colourStyle, spin = 0, colour = null }) {
       const got = {};
       for (const p of a.parts) if (p.id === 29) got[p.color] = (got[p.color] || 0) + 1;
       if (JSON.stringify(Object.entries(got).sort()) !== JSON.stringify(Object.entries(m.counts).sort())) fails.push(`block colours in the game ${JSON.stringify(got)} ≠ editor ${JSON.stringify(m.counts)}`);
-      if (colourStyle && !m.fromFile) fails.push(`the file's colours were not used (${m.info})`);
-      if (!colourStyle && (Object.keys(got).length !== 1 || !got[colour])) fails.push(`expected only block colour ${colour}, got ${JSON.stringify(got)}`);
+      if ((colourStyle || textured) && !m.fromFile) fails.push(`the file's colours were not used (${m.info})`);
+      if (textured && !/texture/.test(m.info)) fails.push(`the texture was not read (${m.info})`);
+      if (!colourStyle && !textured && (Object.keys(got).length !== 1 || !got[colour])) fails.push(`expected only block colour ${colour}, got ${JSON.stringify(got)}`);
       return fails;
     },
     async inGame(game, a, slug) {
@@ -620,11 +637,13 @@ function modelScenario(name, { size, colourStyle, spin = 0, colour = null }) {
       if (fill < 0.45) fails.push(`model looks small from the spawn (fills ${Math.round(fill * 100)}% of the space above the horizon)`);
       // the front face (inner 60 %, on a 5 × 5 grid): nearest block colour must be the face's
       const pal = [[68, 80, 93], [171, 201, 236], [231, 213, 159], [25, 29, 34], [102, 41, 48], [161, 115, 76], [186, 200, 80], [54, 140, 85], [45, 148, 173], [41, 54, 132], [113, 59, 156], [61, 53, 43], [68, 128, 99], [155, 208, 255]];
-      const want = colourStyle ? this.front : pal[[1, 2, 3, 32, 33, 34, 35, 36, 37, 38, 39, 40].indexOf(colour)];
+      const wantAt = colourStyle || textured ? this.frontAt : () => pal[[1, 2, 3, 32, 33, 34, 35, 36, 37, 38, 39, 40].indexOf(colour)];
       let ok = 0, n = 0;
       const seen = [];
       for (let u = 0; u < 5; u++) for (let v = 0; v < 5; v++) {
-        const x = x0 + (x1 - x0) * (0.2 + 0.15 * u), y = top * (0.2 + 0.15 * v);
+        const fx = 0.2 + 0.15 * u, want = wantAt(fx);
+        if (textured && Math.abs(fx - 0.5) < 0.1) continue;   // (the seam between the texture's two halves)
+        const x = x0 + (x1 - x0) * fx, y = top * (0.2 + 0.15 * v);
         // spun: sample the face that is turned towards the car less strictly (any point of the model)
         const [sx, sy] = W(x, y, spin ? L.oz + 2 * L.nz : zf);
         const rgb = samplePixels(img, sx, sy, 2).rgb;
@@ -635,9 +654,9 @@ function modelScenario(name, { size, colourStyle, spin = 0, colour = null }) {
           return d < b.d ? { d, p } : b;
         }, { d: Infinity }).p;
         n++; if (near.join() === want.join()) ok++;
-        if (seen.length < 4) seen.push(rgb.join(','));
+        if (seen.length < 4 && (!textured || v === 2)) seen.push(rgb.join(','));
       }
-      const info = `${this.m.n} blocks, ${L.nx} × ${L.nz} × ${L.ny} layers, start ${L.D} units in front; front face spans x ${Math.round(Math.min(...xs))}..${Math.round(Math.max(...xs))}, y ${Math.round(Math.min(...ys))}..${Math.round(Math.max(...ys))} of ${cam.w}×${cam.h}; ${ok}/${n} samples in the face colour (e.g. ${seen.join(' | ')})`;
+      const info = `${this.m.n} blocks, ${L.nx} × ${L.nz} × ${L.ny} layers, start ${L.D} units in front; front face spans x ${Math.round(Math.min(...xs))}..${Math.round(Math.max(...xs))}, y ${Math.round(Math.min(...ys))}..${Math.round(Math.max(...ys))} of ${cam.w}×${cam.h}; ${ok}/${n} samples in the face colour${textured ? ' (left half teal, right half dark red)' : ''} (e.g. ${seen.join(' | ')})`;
       if (ok < n * 0.8) fails.push(`the model's front doesn't show its colour from the spawn (${info})`);
       return { info, fails };
     },

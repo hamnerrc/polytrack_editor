@@ -319,11 +319,11 @@
   <section class="sec">
     <h2 class="sec-hd"><span class="sec-n">1</span>Your model</h2>
     <div class="drop" id="modelDrop">
-      <input type="file" id="modelUpload" accept=".stl,.3mf,.obj,.mtl,.ply" multiple aria-label="3D model file">
+      <input type="file" id="modelUpload" accept=".stl,.3mf,.glb,.gltf,.obj,.mtl,.ply,.bin,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tga,.zip" multiple aria-label="3D model file, with its texture images">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
       <div id="modelName"><b>Drop a 3D model</b> or click to choose</div>
     </div>
-    <p class="hint" id="modelInfo">STL, 3MF, OBJ (choose its .mtl file with it) or PLY.</p>
+    <p class="hint" id="modelInfo">STL, 3MF, GLB / glTF, OBJ or PLY. Textures: choose the model together with its images (and .mtl / .bin), or a .zip, or drop its folder.</p>
     <p class="hint warn-hint" id="modelFileError" role="alert" hidden></p>
   </section>
 
@@ -431,7 +431,7 @@
     <div class="view view-pixel" id="modelEmpty" hidden>
       <div class="empty">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
-        <p><b>Choose a 3D model</b> (STL, 3MF, OBJ or PLY) to build it from blocks.</p>
+        <p><b>Choose a 3D model</b> (STL, 3MF, GLB / glTF, OBJ or PLY - with colours or textures) to build it from blocks.</p>
         <p class="hint">Colours come from the file when it has them, matched to what PolyTrack really shows.</p>
       </div>
     </div>

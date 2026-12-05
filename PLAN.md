@@ -129,7 +129,9 @@ The game's car physics is a deterministic WASM simulation in `simulation_worker.
       longer respawns. Twisty respawned 4× under the old real-game rule (1.5 s of contact, reset only
       with 4 wheels down - a brush plus a crest set it off); the real game now uses the planner's rule
       (touching on > 250 of the last 500 physics frames): twisty re-run finishes with no respawn.
-- [ ] Full `npm test` after the push.
+- [x] Full `npm test` (2026-12-04): 33/35; switchbacks and seed 3 respawned out while key delays hit
+      400-700 ms (other apps busy: VS Code, CalendarAgent, photolibraryd; the game renders in software).
+      Re-run alone: both finish (seed 3 clean). → Real-game timing depends on the machine being quiet.
       Dev captures for the planner: out/sim-cache/<name>.json (scratch script capture2.mjs; plantest.mjs
       + route.mjs, which lays out the recipe with js/track-pieces.js in a vm for the route hint).
 
@@ -151,7 +153,46 @@ The game's car physics is a deterministic WASM simulation in `simulation_worker.
 - [x] `node stress.mjs model`: sizes 1-200 decode in the game, 400 refused with a message, turning churn,
       200k-triangle sphere, damaged files (message in the panel naming the file, last model kept), colour
       warning, mode switching mid-build: 0 issues.
-- [ ] Next, if the user picks one: colouring for plain STL (see the options report, 2026-12-04).
+- [x] Options for colouring a plain STL reported (2026-12-04): 1 vision AI colours segmented regions
+      (API key), 2 AI retexturing from a photo (Hunyuan3D-Paint / Meshy), 3 read textured models,
+      4 slicer-painted 3MF, 5 simple automatic styles. User: "just set up option 3, we will maybe do
+      other stuff later" → task 7.
+
+### 7. Textured models (option 3) (done, live 2026-12-04)
+- [x] Readers: GLB / glTF 2.0 (node transforms, metallic-roughness and specular-glossiness base colour,
+      COLOR_0, KHR_texture_transform, samplers, quantised / sparse accessors; Draco / meshopt and
+      glTF 1 refused with a clear message), OBJ map_Kd (options, Windows paths, Kd tint unless plain
+      grey), PLY TextureFile (MeshLab), 3MF texture2dgroup. Files found next to the model, in a .zip,
+      or in a dropped folder; a .dds / .tif falls back to a .png of the same name; TGA decoded by hand.
+      Textures kept ≤ 2048 px (fewer px when there are many), powers of two.
+- [x] Voxeliser: per voxel, the texture where the voxel centre lies on the triangle, from the mip level
+      whose texels are about one voxel across (linear-light averages); transparent texels give no colour.
+- [x] Preview draws the textures (WebGL 1 and 2). `node model-unit.mjs`: every format → blocks in the
+      right colours (both halves of a split face), plus the error / fallback cases.
+- [x] Real game: `node run.mjs "3D model"` 3/3 (textured GLB: front 20/20 samples teal | red); the
+      screenshot showed one grey block where the face's two triangles meet → colours now come from the
+      point of the triangle nearest the voxel (not clamped barycentrics), and textures bigger than the
+      blocks are sampled nearest-texel (crisp edges). `node stress.mjs model,page`: 0 issues.
+- Test files come from tests/polytrack/model-gen.mjs (PNG / TGA / GLB / glTF / OBJ / PLY / 3MF / zip writers).
+
+### 8. Text boxes instead of sliders; shorter warnings; no limits (next)
+User (2026-12-04): "remove all sliders on the website, and replace with just a textbox, the warnings should
+be more concise everywhere also." "no limits to textboxes, just warn that it might take a while or forever
+to load". "as always, immediately push an update estimate to the website whenever something big changes".
+- [ ] Every <input type=range> → a number box (keep ids that code reads; drop the paired value boxes).
+- [ ] Remove max limits (and clamps in code); a short warning when a value is large (slow / may never load).
+- [ ] Shorten every warning / hint text (Pixel Art, 3D Model, Builder, KML, colour warning).
+- [ ] Tests (run.mjs setFields, stress.mjs) updated for the new fields; push.
+
+### 9. Best-fitting blocks for 3D models (after 8)
+User (2026-12-04): "find all of the hitboxes of every block, and you should be picking the best blocks for
+every little detail of an STL or other model. this includes ramps, curves (probably not commonly used),
+pillars, and much more at your fingertips, in order to get really good resolution".
+- [ ] Extract every part's collision shape from the game (the physics' track part meshes) into a catalogue
+      (size in units, rotations, which colours each part can take).
+- [ ] Fit: per cell, the part (and rotation, colour) whose shape matches the model best (slopes for
+      ramps, pillars, half / quarter blocks, curves) instead of only flat Blocks.
+- [ ] Tests: offline shape-fit checks (a ramp → slope parts, a cylinder → pillars) and in the game.
 User (2026-12-04): the user loads an STL file (with colour if it has any; "otherwise we will have to figure
 something else out"), sets the length in blocks of the model's longest side, sees a 3D preview they can
 rotate however they want in the world, then gets the track code built from blocks in matching colours.

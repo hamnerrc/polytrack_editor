@@ -7,7 +7,8 @@
 // heights get 4× the detail. Only the outer shell is built: the voxels the triangles touch (a
 // conservative triangle / box test, so thin parts never fall through) that can be seen from outside
 // (flood fill from the edges of the box; the ground counts as solid). Each voxel takes the colour of
-// the triangles in it and is matched to the block colours the game really shows.
+// the triangles in it (for a textured triangle: the texture where the voxel lies on it, averaged over
+// about one voxel) and is matched to the block colours the game really shows.
 
 const MODEL_BLOCK_ID = 29;          // "Block": 4 × 1 × 4 units, 12 colours
 const MODEL_MAX_SIDE = 400;         // blocks
@@ -44,12 +45,94 @@ function makeModelVoxelLib() {
     return true;
   }
 
+  // ── Textures: colours are averaged in linear light (as light mixes), stored as sRGB bytes ──
+  const TO_LIN = new Float32Array(256);
+  for (let i = 0; i < 256; i++) { const c = i / 255; TO_LIN[i] = c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }
+  const TO_SRGB = new Uint8Array(4097);
+  for (let i = 0; i <= 4096; i++) { const l = i / 4096; TO_SRGB[i] = Math.round(255 * (l <= 0.0031308 ? 12.92 * l : 1.055 * l ** (1 / 2.4) - 0.055)); }
+  const srgb = l => TO_SRGB[Math.round((l < 0 ? 0 : l > 1 ? 1 : l) * 4096)];
+
+  /** The texture at half size, quarter size, … down to 1 × 1 (averaged; transparent texels don't count). */
+  function buildMips(t) {
+    const mips = [{ w: t.w, h: t.h, data: t.data }];
+    for (let src = mips[0]; src.w > 1 || src.h > 1;) {
+      const w = Math.max(1, src.w >> 1), h = Math.max(1, src.h >> 1), d = new Uint8Array(w * h * 4), s = src.data;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        let r = 0, g = 0, b = 0, a = 0;
+        for (let q = 0; q < 4; q++) {
+          const sx = Math.min(src.w - 1, x * 2 + (q & 1)), sy = Math.min(src.h - 1, y * 2 + (q >> 1)), o = (sy * src.w + sx) * 4;
+          const wt = t.alpha ? s[o + 3] / 255 : 1;
+          r += TO_LIN[s[o]] * wt; g += TO_LIN[s[o + 1]] * wt; b += TO_LIN[s[o + 2]] * wt; a += wt;
+        }
+        const o = (y * w + x) * 4;
+        if (a > 0) { d[o] = srgb(r / a); d[o + 1] = srgb(g / a); d[o + 2] = srgb(b / a); }
+        d[o + 3] = t.alpha ? Math.round(255 * a / 4) : 255;
+      }
+      src = { w, h, data: d };
+      mips.push(src);
+    }
+    return mips;
+  }
+
+  function wrapIndex(i, n, mode) {
+    if (mode === 'clamp') return i < 0 ? 0 : i >= n ? n - 1 : i;
+    if (mode === 'mirror') { const m = ((i % (2 * n)) + 2 * n) % (2 * n); return m < n ? m : 2 * n - 1 - m; }
+    return ((i % n) + n) % n;
+  }
+
   /**
-   * job: { tris, cols, has, R (3 × 3, row-major: file → world), s (blocks per file unit), off [x, y, z]
-   * (voxel units), nx, ny, nz }. Returns the outer shell: voxel positions, colours and visible faces.
+   * Sample of mip level `lod` at u, v → out: linear r g b, and how opaque (0-1). Smoothed (bilinear) - or
+   * the nearest texel, when texels are bigger than voxels (crisp edges, as in pixel-art textures).
+   */
+  function sampleTex(T, u, v, lod, out, nearest = false) {
+    if (!(Math.abs(u) < 1e7) || !(Math.abs(v) < 1e7)) u = v = 0;
+    const L = T.mips[lod < 0 ? 0 : lod >= T.mips.length ? T.mips.length - 1 : lod], W = L.w, H = L.h, d = L.data;
+    if (nearest) {
+      const o = (wrapIndex(Math.floor(u * W), W, T.wrapS) + wrapIndex(Math.floor(v * H), H, T.wrapT) * W) * 4;
+      out[0] = TO_LIN[d[o]]; out[1] = TO_LIN[d[o + 1]]; out[2] = TO_LIN[d[o + 2]];
+      out[3] = T.alpha ? d[o + 3] / 255 : 1;
+      return;
+    }
+    const x = u * W - 0.5, y = v * H - 0.5, x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+    let r = 0, g = 0, b = 0, a = 0;
+    for (let q = 0; q < 4; q++) {
+      const xi = wrapIndex(x0 + (q & 1), W, T.wrapS), yi = wrapIndex(y0 + (q >> 1), H, T.wrapT);
+      const o = (yi * W + xi) * 4, wt = ((q & 1) ? fx : 1 - fx) * ((q >> 1) ? fy : 1 - fy) * (T.alpha ? d[o + 3] / 255 : 1);
+      r += TO_LIN[d[o]] * wt; g += TO_LIN[d[o + 1]] * wt; b += TO_LIN[d[o + 2]] * wt; a += wt;
+    }
+    if (a > 0) { out[0] = r / a; out[1] = g / a; out[2] = b / a; } else out[0] = out[1] = out[2] = 0;
+    out[3] = a;
+  }
+
+  /**
+   * Barycentric weights (of corners 0, 1, 2) of the point of a triangle nearest p; the triangle's corner 0
+   * at the origin, corners 1 and 2 at a and b (Ericson, Real-Time Collision Detection 5.1.5).
+   */
+  function closestOnTriangle(px, py, pz, ax, ay, az, bx, by, bz, out) {
+    const d1 = ax * px + ay * py + az * pz, d2 = bx * px + by * py + bz * pz;
+    if (d1 <= 0 && d2 <= 0) { out[0] = 1; out[1] = 0; out[2] = 0; return; }
+    const qx = px - ax, qy = py - ay, qz = pz - az, d3 = ax * qx + ay * qy + az * qz, d4 = bx * qx + by * qy + bz * qz;
+    if (d3 >= 0 && d4 <= d3) { out[0] = 0; out[1] = 1; out[2] = 0; return; }
+    const vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0) { const v = d1 / (d1 - d3 || 1); out[0] = 1 - v; out[1] = v; out[2] = 0; return; }
+    const rx = px - bx, ry = py - by, rz = pz - bz, d5 = ax * rx + ay * ry + az * rz, d6 = bx * rx + by * ry + bz * rz;
+    if (d6 >= 0 && d5 <= d6) { out[0] = 0; out[1] = 0; out[2] = 1; return; }
+    const vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0) { const w = d2 / (d2 - d6 || 1); out[0] = 1 - w; out[1] = 0; out[2] = w; return; }
+    const va = d3 * d6 - d5 * d4;
+    if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) { const w = (d4 - d3) / ((d4 - d3) + (d5 - d6) || 1); out[0] = 0; out[1] = 1 - w; out[2] = w; return; }
+    const den = 1 / (va + vb + vc || 1), v = vb * den, w = vc * den;
+    out[0] = 1 - v - w; out[1] = v; out[2] = w;
+  }
+
+  /**
+   * job: { tris, cols, has, uvs, tex, textures (with mips), R (3 × 3, row-major: file → world), s (blocks
+   * per file unit), off [x, y, z] (voxel units), nx, ny, nz }. Returns the outer shell: voxel positions,
+   * colours and visible faces.
    */
   function voxelize(job, progress = () => {}) {
-    const { tris, cols, has, R, s, off, nx, ny, nz } = job;
+    const { tris, cols, has, uvs, tex, textures, R, s, off, nx, ny, nz } = job;
+    const smp = new Float64Array(4), bary = new Float64Array(3);
     const gx = nx + 2, gy = ny + 1, gz = nz + 2;     // a free border all round (none below: the ground)
     const G = new Uint8Array(gx * gy * gz);          // 0 empty, 1 surface, 2 outside
     const at = (i, j, k) => (j * gz + k) * gx + i;
@@ -79,7 +162,15 @@ function makeModelVoxelLib() {
       const cx = ay * bz - az * by, cy = az * bx - ax * bz, cz = ax * by - ay * bx, area2 = cx * cx + cy * cy + cz * cz;
       const w = Math.max(1e-6, Math.min(1, Math.sqrt(area2) / 2));
       const coloured = has && has[t];
-      const same = coloured && cols[t * 9] === cols[t * 9 + 3] && cols[t * 9] === cols[t * 9 + 6] && cols[t * 9 + 1] === cols[t * 9 + 4]
+      // textured: the mip level whose texels are about one voxel across (a voxel face is 1 × 1 in voxel units)
+      const TX = coloured && tex && tex[t] >= 0 ? textures[tex[t]] : null;
+      let lod = 0, nearest = false;
+      if (TX) {
+        const o = t * 6, texels = Math.abs((uvs[o + 2] - uvs[o]) * (uvs[o + 5] - uvs[o + 1]) - (uvs[o + 4] - uvs[o]) * (uvs[o + 3] - uvs[o + 1])) / 2 * TX.w * TX.h;
+        const across = Math.sqrt(texels / Math.max(1e-9, Math.sqrt(area2) / 2));   // texels per voxel
+        if (across > 1) lod = Math.round(Math.log2(across)); else nearest = true;
+      }
+      const same = !TX && coloured && cols[t * 9] === cols[t * 9 + 3] && cols[t * 9] === cols[t * 9 + 6] && cols[t * 9 + 1] === cols[t * 9 + 4]
         && cols[t * 9 + 1] === cols[t * 9 + 7] && cols[t * 9 + 2] === cols[t * 9 + 5] && cols[t * 9 + 2] === cols[t * 9 + 8];
       for (let j = j0; j <= j1; j++) for (let k = k0; k <= k1; k++) for (let i = i0; i <= i1; i++) {
         for (let c = 0; c < 3; c++) { rel[c * 3] = v[c * 3] - i - 0.5; rel[c * 3 + 1] = v[c * 3 + 1] - j - 0.5; rel[c * 3 + 2] = v[c * 3 + 2] - k - 0.5; }
@@ -94,20 +185,24 @@ function makeModelVoxelLib() {
         }
         const o = sl * STRIDE;
         if (!coloured) { acc[o + K * 4] += w; continue; }
-        let r, gg, b;
+        let r, gg, b, wt = w;
         if (same) { r = cols[t * 9]; gg = cols[t * 9 + 1]; b = cols[t * 9 + 2]; }
         else {
-          // colour where the voxel centre falls on the triangle (barycentric, clamped to the triangle)
-          const px = -rel[0], py = -rel[1], pz = -rel[2];   // centre relative to corner 0
-          const d00 = ax * ax + ay * ay + az * az, d01 = ax * bx + ay * by + az * bz, d11 = bx * bx + by * by + bz * bz;
-          const d20 = px * ax + py * ay + pz * az, d21 = px * bx + py * by + pz * bz, den = d00 * d11 - d01 * d01 || 1;
-          let l1 = (d11 * d20 - d01 * d21) / den, l2 = (d00 * d21 - d01 * d20) / den, l0 = 1 - l1 - l2;
-          l0 = Math.max(0, l0); l1 = Math.max(0, l1); l2 = Math.max(0, l2);
-          const sum = l0 + l1 + l2 || 1;
-          l0 /= sum; l1 /= sum; l2 /= sum;
+          // colour at the point of the triangle nearest the voxel centre (where two triangles meet, both
+          // then give the colour of the same spot on their shared edge)
+          closestOnTriangle(-rel[0], -rel[1], -rel[2], ax, ay, az, bx, by, bz, bary);   // (centre relative to corner 0)
+          const l0 = bary[0], l1 = bary[1], l2 = bary[2];
           r = l0 * cols[t * 9] + l1 * cols[t * 9 + 3] + l2 * cols[t * 9 + 6];
           gg = l0 * cols[t * 9 + 1] + l1 * cols[t * 9 + 4] + l2 * cols[t * 9 + 7];
           b = l0 * cols[t * 9 + 2] + l1 * cols[t * 9 + 5] + l2 * cols[t * 9 + 8];
+          if (TX) {
+            const q = t * 6;
+            sampleTex(TX, l0 * uvs[q] + l1 * uvs[q + 2] + l2 * uvs[q + 4], l0 * uvs[q + 1] + l1 * uvs[q + 3] + l2 * uvs[q + 5], lod, smp, nearest);
+            if (smp[3] <= 0.01) continue;   // transparent here: no colour from this triangle
+            wt = w * smp[3];
+            if (TX.useTint === false) { r = srgb(smp[0]); gg = srgb(smp[1]); b = srgb(smp[2]); }
+            else { r = srgb(smp[0] * TO_LIN[Math.round(r)]); gg = srgb(smp[1] * TO_LIN[Math.round(gg)]); b = srgb(smp[2] * TO_LIN[Math.round(b)]); }
+          }
         }
         // into the group whose colour is within 40 (per channel, roughly), else a new group, else the nearest
         let best = -1, bd = Infinity;
@@ -118,7 +213,7 @@ function makeModelVoxelLib() {
           if (d < bd) { bd = d; best = q; }
         }
         const go = o + best * 4;
-        acc[go] += r * w; acc[go + 1] += gg * w; acc[go + 2] += b * w; acc[go + 3] += w;
+        acc[go] += r * wt; acc[go + 1] += gg * wt; acc[go + 2] += b * wt; acc[go + 3] += wt;
       }
       if ((t & 1023) === 0 && Date.now() - last > 150) { last = Date.now(); progress(0.85 * t / T); }
     }
@@ -174,7 +269,14 @@ function makeModelVoxelLib() {
     }
     return { nx, ny, nz, n, surface, ijk: ijk.slice(0, n * 3), rgb: rgb.slice(0, n * 3), share: share.slice(0, n), faces: faces.slice(0, n) };
   }
-  return { voxelize, triBox };
+  return { voxelize, triBox, buildMips, sampleTex };
+}
+
+/** Get a newly loaded mesh's textures ready for the voxeliser (their smaller copies, made once). */
+let modelVoxelLib = null;
+function prepareModelTextures(mesh) {
+  modelVoxelLib ??= makeModelVoxelLib();
+  for (const t of mesh.textures || []) if (t && !t.mips) t.mips = modelVoxelLib.buildMips(t);
 }
 
 function modelWorkerMain() {
@@ -261,7 +363,9 @@ function modelWorker() {
   if (!modelState.worker) {
     const w = new Worker(modelState.workerUrl);
     w.onmessage = onModelWorkerMessage;
-    w.postMessage({ mesh: { tris: modelState.mesh.tris, cols: modelState.mesh.cols, has: modelState.mesh.has } });
+    const m = modelState.mesh;
+    w.postMessage({ mesh: { tris: m.tris, cols: m.cols, has: m.has, uvs: m.uvs || null, tex: m.tex || null,
+      textures: m.textures ? m.textures.map(t => t && { w: t.w, h: t.h, mips: t.mips, wrapS: t.wrapS, wrapT: t.wrapT, alpha: t.alpha, useTint: t.useTint }) : null } });
     modelState.worker = w;
   }
   return modelState.worker;
@@ -399,7 +503,7 @@ function updateModelHints() {
     info.push(m.cols ? `Colours from the file (${m.colourInfo}).` : 'The file has no colours: the model is built in the colour picked below.');
     if (m.note) info.push(m.note);
   }
-  $('modelInfo').textContent = info.join(' ') || 'STL, 3MF, OBJ (choose its .mtl file with it) or PLY.';
+  $('modelInfo').textContent = info.join(' ') || 'STL, 3MF, GLB / glTF, OBJ or PLY. Textures: choose the model together with its images (and .mtl / .bin), or a .zip, or drop its folder.';
   const fileOpt = $('modelColours').querySelector('option[value="file"]');
   fileOpt.disabled = !(m && m.cols);
   const fileBtn = $('modelColours').nextElementSibling?.querySelector('button');
@@ -456,11 +560,12 @@ async function loadModelFiles(files) {
   try {
     setModelBusy('Reading the file…');
     const mesh = await readModelFiles(files);
+    prepareModelTextures(mesh);
     stopModelWorker();
     modelState.mesh = mesh;
     modelState.vox = null; modelState.voxKey = '';
-    // 3D printing files (STL, 3MF, PLY) usually have Z up; OBJ files Y up
-    $('modelUp').value = /\.obj$/i.test(mesh.name) ? 'y' : 'z';
+    // 3D printing files (STL, 3MF, PLY) usually have Z up; OBJ files Y up; glTF always Y up
+    $('modelUp').value = mesh.up || (/\.obj$/i.test(mesh.name) ? 'y' : 'z');
     $('modelUp')._syncSeg?.();
     for (const id of ['modelSpin', 'modelPitch', 'modelRoll']) { $(id).value = 0; $(id).dispatchEvent(new Event('input')); }
     $('modelColours').value = mesh.cols ? 'file' : 'one';
@@ -469,12 +574,13 @@ async function loadModelFiles(files) {
     modelView.setMesh(mesh);
     modelView.resetCamera = true;
     $('modelFileError').hidden = true;
-    log(`Loaded ${mesh.name}: ${(mesh.tris.length / 9).toLocaleString()} triangles${mesh.cols ? ', with colours' : ''}`, 'ok');
+    const nTex = mesh.textures ? mesh.textures.filter(Boolean).length : 0;
+    log(`Loaded ${mesh.name}: ${(mesh.tris.length / 9).toLocaleString()} triangles${nTex ? `, with ${nTex} texture${nTex > 1 ? 's' : ''}` : mesh.cols ? ', with colours' : ''}`, 'ok');
     rebuildModel();
   } catch (e) {
     // a file that can't be read is the file's problem, not the page's: say so, keep the last model
     setModelBusy('');
-    const name = [...files].map(f => f.name).join(' + ');
+    const name = modelFilesLabel(files);
     let msg = e instanceof RangeError || e instanceof TypeError || !e.message
       ? `Could not read ${name}: the file seems damaged, or it is not a 3D model.` : e.message;
     if (!msg.includes(name)) msg = `${name}: ${msg}`;
@@ -486,6 +592,26 @@ async function loadModelFiles(files) {
     $('modelFileError').hidden = false;
     if (modelState.mesh) { scheduleCode('model', 0); updateModelHints(); }
   }
+}
+
+/** Files of dropped folders (and files), each with .relPath = its path inside what was dropped. */
+async function readDroppedEntries(entries, out = [], depth = 0) {
+  for (const en of entries) {
+    if (out.length >= 5000) break;
+    if (en.isFile) {
+      const f = await new Promise((res, rej) => en.file(res, rej));
+      f.relPath = en.fullPath.replace(/^\/+/, '');
+      out.push(f);
+    } else if (en.isDirectory && depth < 12) {
+      const reader = en.createReader();
+      for (;;) {
+        const batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+        if (!batch.length) break;
+        await readDroppedEntries(batch, out, depth + 1);
+      }
+    }
+  }
+  return out;
 }
 
 function showModelView() {
@@ -512,14 +638,21 @@ function renderModelColourPick() {
 
 function initModel() {
   const drop = $('modelDrop');
-  $('modelUpload').addEventListener('change', () => {
-    const files = $('modelUpload').files;
+  const chosen = files => {
     drop.classList.toggle('has-file', !!files.length);
     $('modelName').innerHTML = files.length ? '<b></b>' : '<b>Drop a 3D model</b> or click to choose';
-    if (files.length) { $('modelName').firstChild.textContent = [...files].map(f => f.name).join(' + '); loadModelFiles(files); }
-  });
+    if (files.length) { $('modelName').firstChild.textContent = modelFilesLabel(files); loadModelFiles(files); }
+  };
+  $('modelUpload').addEventListener('change', () => chosen($('modelUpload').files));
   drop.addEventListener('dragover', () => drop.classList.add('over'));
   for (const ev of ['dragleave', 'drop']) drop.addEventListener(ev, () => drop.classList.remove('over'));
+  // a dropped folder (a model with its textures): read it here (the file input would only see the files)
+  drop.addEventListener('drop', e => {
+    const entries = [...(e.dataTransfer?.items || [])].map(i => i.webkitGetAsEntry?.()).filter(Boolean);
+    if (!entries.some(en => en.isDirectory)) return;
+    e.preventDefault();
+    readDroppedEntries(entries).then(chosen, err => toast('Could not read the folder: ' + err.message));
+  });
   // size: slider and number box in step; rebuild shortly after the last change
   const later = () => {
     clearTimeout(modelState.voxTimer);

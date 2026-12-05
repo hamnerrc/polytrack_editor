@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import { execSync } from 'node:child_process';
 import path from 'node:path';
 import { launch, openTool, openGame, setFields, sleep, OUT } from './lib.mjs';
+import { texturedBox, gltfBox, objBox, zip as zipFile } from './model-gen.mjs';
 
 const S = path.join(OUT, 'stress');
 fs.mkdirSync(S, { recursive: true });
@@ -482,6 +483,88 @@ async function modelTests() {
     if (!r.msg.includes(name)) issue(`${name}: the message doesn't name the file: "${r.msg}"`);
     if (/undefined|null|NaN|\bat\b.*:\d+|Error:/.test(r.msg)) issue(`${name}: unclear message "${r.msg}"`);
     await checkErrors();
+  }
+
+  step = 'model textures';
+  const write = files => Object.entries(files).map(([n, b]) => { const f = path.join(S, n); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, b); return f; });
+  {
+    const TEAL = [45, 148, 173];
+    const tb = texturedBox([2, 1.2, 1], { '+x': pal[0], '-x': pal[1], '+y': pal[2], '-y': pal[3], '+z': TEAL, '-z': pal[5] });
+    /** Share of the blocks on the front (+z) face shown in the block colour nearest teal. */
+    const frontTeal = () => tool.evaluate(t => {
+      const { vox } = modelState, { palette, idx } = modelState.colours;
+      const tealIdx = palette.reduce((b, p, i) => { const d = p.rgb.reduce((s, c, k) => s + (c - t[k]) ** 2, 0); return d < b.d ? { d, i } : b; }, { d: Infinity }).i;
+      let n = 0, ok = 0;
+      for (let i = 0; i < vox.n; i++) if (vox.faces[i] === 16) { n++; if (idx[i] === tealIdx) ok++; }
+      return n ? ok / n : 0;
+    }, TEAL);
+    // a photo-sized texture (5000 × 3000, not a power of two): kept smaller, the front still teal
+    const W = 5000, H = 3000, big = new Uint8Array(W * H * 4);
+    for (let y = 0; y < H; y++) { const sy = Math.floor(y * 32 / H); for (let x = 0; x < W; x++) { const s = (sy * 64 + Math.floor(x * 64 / W)) * 4; big.set(tb.atlas.rgba.subarray(s, s + 4), (y * W + x) * 4); } }
+    let t0 = Date.now();
+    await uploadModel(...write(gltfBox({ ...tb, atlas: { w: W, h: H, rgba: big } }, { name: 'bigtex' })));
+    await setVal('modelSizeValue', 60, 'change');
+    let s = await modelSettled('big texture');
+    const kept = await tool.evaluate(() => modelState.mesh.textures?.map(t => t && [t.w, t.h]));
+    const ft = await frontTeal();
+    console.log(`    5000 × 3000 texture: kept at ${JSON.stringify(kept)}, ${s.n} blocks, ${((Date.now() - t0) / 1000).toFixed(1)} s, front ${Math.round(ft * 100)} % teal`);
+    if (!kept?.[0] || Math.max(...kept[0]) > 2048 || kept[0].some(v => (v & (v - 1)) !== 0)) issue(`big texture kept at ${JSON.stringify(kept)} (want ≤ 2048, powers of two)`);
+    if (ft < 0.9) issue(`textured box: only ${Math.round(ft * 100)} % of the front blocks are teal`);
+    if (Date.now() - t0 > 30000) issue(`big texture took ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+    await checkCode({ parts: s.n + 1, starts: 1 });
+    await checkErrors();
+    // turning churn with a textured model (the worker is replaced mid-build, textures and all), then the model view
+    for (let i = 0; i < 12; i++) { await tool.evaluate(a => { $('modelSpin').value = a; $('modelSpin').dispatchEvent(new Event('input')); }, (i * 37) % 360 - 180); await sleep(40); }
+    await tool.evaluate(() => { $('modelSpin').value = 0; $('modelSpin').dispatchEvent(new Event('input')); });
+    s = await modelSettled('textured turning churn');
+    if (!s.current) issue('textured model: after turning, the blocks do not match the settings');
+    if (await frontTeal() < 0.9) issue('textured model: front no longer teal after turning back');
+    await setVal('modelShow', 'mesh', 'change'); await sleep(300); await setVal('modelShow', 'blocks', 'change');
+    await checkErrors();
+    // a model with its texture inside a .zip, and in a folder path with a space (by relative path)
+    const objFiles = objBox(tb, { imageName: 'tex/atlas map.png', mapLine: 'map_Kd tex/atlas map.png' });
+    t0 = Date.now();
+    await uploadModel(...write({ 'zipped.zip': zipFile(Object.entries(objFiles).map(([n, b]) => ['my model/' + n, b, true])) }));
+    s = await modelSettled('zipped OBJ');
+    const zinfo = await tool.evaluate(() => $('modelInfo').textContent);
+    if (!/texture/.test(zinfo) || await frontTeal() < 0.9) issue(`OBJ + MTL + texture in a .zip: not textured ("${zinfo}")`);
+    await checkErrors();
+  }
+  step = 'model textured files, damaged';
+  {
+    const tb = texturedBox([1, 1, 1], { '+x': pal[0], '-x': pal[1], '+y': pal[2], '-y': pal[3], '+z': pal[4], '-z': pal[5] });
+    const good = gltfBox(tb, { name: 'ok' })['ok.glb'];
+    const sep = gltfBox(tb, { name: 'sep', format: 'gltf' });
+    const badAccessor = JSON.parse(sep['sep.gltf']); badAccessor.accessors[0].count = 1e6;
+    const files = {
+      'cut.glb': good.subarray(0, good.length >> 1), 'badjson.glb': Buffer.concat([good.subarray(0, 20), Buffer.from('{{{{'), good.subarray(24)]),
+      'nobin.gltf': sep['sep.gltf'], 'notjson.gltf': Buffer.from('<html>not glTF</html>'),
+      'overrun.gltf': Buffer.from(JSON.stringify(badAccessor).replace('sep.bin', 'overrun.bin')), 'overrun.bin': sep['sep.bin'],
+      'nomodel.zip': zipFile([['readme.txt', 'hello', true], ['pic.png', sep['atlas.png'], false]]), 'broken.zip': Buffer.from('PK\x03\x04 this is not really a zip'),
+    };
+    const before = await tool.evaluate(() => modelState.mesh?.name);
+    for (const [name, data] of Object.entries(files)) {
+      if (name === 'overrun.bin') continue;
+      const list = [path.join(S, name)];
+      fs.writeFileSync(list[0], data);
+      if (name === 'overrun.gltf') { list.push(path.join(S, 'overrun.bin')); fs.writeFileSync(list[1], files['overrun.bin']); }
+      await uploadModel(...list);
+      const r = await tool.evaluate(() => ({ msg: $('modelFileError').hidden ? '' : $('modelFileError').textContent, mesh: modelState.mesh?.name }));
+      console.log(`    ${name}: "${r.msg.slice(0, 150)}"`);
+      if (r.mesh !== before) issue(`${name}: the last good model was replaced (now ${r.mesh})`);
+      if (!r.msg) issue(`${name}: no message in the model panel`);
+      if (/undefined|null|NaN|\bat\b.*:\d+|Error:|Unexpected token/.test(r.msg)) issue(`${name}: unclear message "${r.msg}"`);
+      await checkErrors();
+    }
+    // a texture that isn't an image: the model loads, plain, with a note
+    sep['atlas.png'] = Buffer.from('this is not a picture');
+    await uploadModel(...write(Object.fromEntries(Object.entries(sep).map(([n, b]) => ['badimg/' + n, b]))));
+    const r = await tool.evaluate(() => ({ info: $('modelInfo').textContent, mesh: modelState.mesh?.name }));
+    console.log(`    damaged texture image: "${r.info.slice(0, 160)}"`);
+    if (r.mesh !== 'sep.gltf' || !/Could not read the texture image atlas\.png/.test(r.info)) issue(`damaged texture image: "${r.info}" (model ${r.mesh})`);
+    await checkErrors();
+    await uploadModel(box);
+    await modelSettled('back to the box');
   }
 
   step = 'model colour warning';

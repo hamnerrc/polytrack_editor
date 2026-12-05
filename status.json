@@ -1,6 +1,6 @@
 {
- "updated": "2026-12-05T06:11:47Z",
- "eta": "2026-12-05T06:08:55Z",
+ "updated": "2026-12-05T06:12:12Z",
+ "eta": "2026-12-05T06:32:12Z",
  "state": "working",
- "message": "3D Model mode is live; full test run in progress"
+ "message": "Textured 3D models going live; next: text boxes instead of sliders, shorter warnings"
 }

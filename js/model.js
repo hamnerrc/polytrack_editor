@@ -1,0 +1,569 @@
+'use strict';
+// ══════════════════════════════════════════════════
+// 3D MODEL → BLOCKS
+// ══════════════════════════════════════════════════
+// A model (js/model-files.js) is turned and scaled so its longest side is N blocks, then cut into
+// voxels one block across (4 × 4 units) and one unit high - the thickness of a flat "Block" part, so
+// heights get 4× the detail. Only the outer shell is built: the voxels the triangles touch (a
+// conservative triangle / box test, so thin parts never fall through) that can be seen from outside
+// (flood fill from the edges of the box; the ground counts as solid). Each voxel takes the colour of
+// the triangles in it and is matched to the block colours the game really shows.
+
+const MODEL_BLOCK_ID = 29;          // "Block": 4 × 1 × 4 units, 12 colours
+const MODEL_MAX_SIDE = 400;         // blocks
+const MODEL_MAX_VOXELS = 48e6;      // the voxel box (1 byte each) - keeps memory sane
+const MODEL_PART_WARN = 100000;     // past this the game gets slow to load (and test machines with it)
+const MODEL_VIEW_FAR = 1950;        // the game draws up to 2000 units (10 km) from the camera
+// The sun: from in front of the model and a little to the right as the car sees it, so the front and one
+// side are lit (track byte = compass degrees / 2; the model's front faces +Z = 90°)
+const MODEL_SUN = Math.round((90 + 35) / 2);
+
+// ── Voxeliser (runs in a Web Worker; built from this source, so it must not use page globals) ──
+function makeModelVoxelLib() {
+  /** Does a triangle (corners relative to the box centre) overlap the box [-h, h]³? (separating axes) */
+  function triBox(v, h) {
+    const x0 = v[0], y0 = v[1], z0 = v[2], x1 = v[3], y1 = v[4], z1 = v[5], x2 = v[6], y2 = v[7], z2 = v[8];
+    if (Math.min(x0, x1, x2) > h || Math.max(x0, x1, x2) < -h) return false;
+    if (Math.min(y0, y1, y2) > h || Math.max(y0, y1, y2) < -h) return false;
+    if (Math.min(z0, z1, z2) > h || Math.max(z0, z1, z2) < -h) return false;
+    const E = [x1 - x0, y1 - y0, z1 - z0, x2 - x1, y2 - y1, z2 - z1, x0 - x2, y0 - y2, z0 - z2];
+    // the plane of the triangle
+    const nx = E[1] * E[5] - E[2] * E[4], ny = E[2] * E[3] - E[0] * E[5], nz = E[0] * E[4] - E[1] * E[3];
+    const d = nx * x0 + ny * y0 + nz * z0;
+    if (Math.abs(d) > h * (Math.abs(nx) + Math.abs(ny) + Math.abs(nz))) return false;
+    // the 9 axes edge × box axis
+    for (let e = 0; e < 9; e += 3) {
+      const ex = E[e], ey = E[e + 1], ez = E[e + 2];
+      for (let a = 0; a < 3; a++) {
+        const lx = a === 0 ? 0 : a === 1 ? ez : -ey, ly = a === 0 ? -ez : a === 1 ? 0 : ex, lz = a === 0 ? ey : a === 1 ? -ex : 0;
+        const p0 = lx * x0 + ly * y0 + lz * z0, p1 = lx * x1 + ly * y1 + lz * z1, p2 = lx * x2 + ly * y2 + lz * z2;
+        const r = h * (Math.abs(lx) + Math.abs(ly) + Math.abs(lz));
+        if (Math.min(p0, p1, p2) > r || Math.max(p0, p1, p2) < -r) return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * job: { tris, cols, has, R (3 × 3, row-major: file → world), s (blocks per file unit), off [x, y, z]
+   * (voxel units), nx, ny, nz }. Returns the outer shell: voxel positions, colours and visible faces.
+   */
+  function voxelize(job, progress = () => {}) {
+    const { tris, cols, has, R, s, off, nx, ny, nz } = job;
+    const gx = nx + 2, gy = ny + 1, gz = nz + 2;     // a free border all round (none below: the ground)
+    const G = new Uint8Array(gx * gy * gz);          // 0 empty, 1 surface, 2 outside
+    const at = (i, j, k) => (j * gz + k) * gx + i;
+    const slot = new Map();                          // surface voxel → colour accumulator
+    // Colours per voxel: up to K groups of similar colours (r g b weighted, weight), plus the weight of
+    // uncoloured triangles. The voxel takes its heaviest group - not the average of all: where two faces
+    // of different colours meet, a block shows one of them, not a third colour in between.
+    const K = 3, STRIDE = K * 4 + 1;
+    let acc = new Float32Array(STRIDE * 65536), nAcc = 0;
+    const T = tris.length / 9, v = new Float64Array(9), rel = new Float64Array(9);
+    let last = Date.now();
+    for (let t = 0; t < T; t++) {
+      for (let c = 0; c < 3; c++) {
+        const x = tris[t * 9 + c * 3], y = tris[t * 9 + c * 3 + 1], z = tris[t * 9 + c * 3 + 2];
+        v[c * 3] = (R[0] * x + R[1] * y + R[2] * z) * s + off[0] + 1;
+        v[c * 3 + 1] = (R[3] * x + R[4] * y + R[5] * z) * s * 4 + off[1];
+        v[c * 3 + 2] = (R[6] * x + R[7] * y + R[8] * z) * s + off[2] + 1;
+      }
+      // voxels under the triangle's bounding box (a face exactly on the far side of the box still
+      // touches the last row of voxels)
+      const cl = (x, a, b) => x < a ? a : x > b ? b : x;
+      const i0 = cl(Math.floor(Math.min(v[0], v[3], v[6])), 1, gx - 2), i1 = cl(Math.floor(Math.max(v[0], v[3], v[6])), 1, gx - 2);
+      const j0 = cl(Math.floor(Math.min(v[1], v[4], v[7])), 0, gy - 2), j1 = cl(Math.floor(Math.max(v[1], v[4], v[7])), 0, gy - 2);
+      const k0 = cl(Math.floor(Math.min(v[2], v[5], v[8])), 1, gz - 2), k1 = cl(Math.floor(Math.max(v[2], v[5], v[8])), 1, gz - 2);
+      // area in voxel units (a tiny triangle counts for less than a big one crossing the voxel)
+      const ax = v[3] - v[0], ay = v[4] - v[1], az = v[5] - v[2], bx = v[6] - v[0], by = v[7] - v[1], bz = v[8] - v[2];
+      const cx = ay * bz - az * by, cy = az * bx - ax * bz, cz = ax * by - ay * bx, area2 = cx * cx + cy * cy + cz * cz;
+      const w = Math.max(1e-6, Math.min(1, Math.sqrt(area2) / 2));
+      const coloured = has && has[t];
+      const same = coloured && cols[t * 9] === cols[t * 9 + 3] && cols[t * 9] === cols[t * 9 + 6] && cols[t * 9 + 1] === cols[t * 9 + 4]
+        && cols[t * 9 + 1] === cols[t * 9 + 7] && cols[t * 9 + 2] === cols[t * 9 + 5] && cols[t * 9 + 2] === cols[t * 9 + 8];
+      for (let j = j0; j <= j1; j++) for (let k = k0; k <= k1; k++) for (let i = i0; i <= i1; i++) {
+        for (let c = 0; c < 3; c++) { rel[c * 3] = v[c * 3] - i - 0.5; rel[c * 3 + 1] = v[c * 3 + 1] - j - 0.5; rel[c * 3 + 2] = v[c * 3 + 2] - k - 0.5; }
+        if (!triBox(rel, 0.5 + 1e-5)) continue;   // (a hair bigger: rounding never loses a face lying on the box's edge)
+        const g = at(i, j, k);
+        G[g] = 1;
+        let sl = slot.get(g);
+        if (sl === undefined) {
+          sl = nAcc++;
+          if ((sl + 1) * STRIDE > acc.length) { const a2 = new Float32Array(acc.length * 2); a2.set(acc); acc = a2; }
+          slot.set(g, sl);
+        }
+        const o = sl * STRIDE;
+        if (!coloured) { acc[o + K * 4] += w; continue; }
+        let r, gg, b;
+        if (same) { r = cols[t * 9]; gg = cols[t * 9 + 1]; b = cols[t * 9 + 2]; }
+        else {
+          // colour where the voxel centre falls on the triangle (barycentric, clamped to the triangle)
+          const px = -rel[0], py = -rel[1], pz = -rel[2];   // centre relative to corner 0
+          const d00 = ax * ax + ay * ay + az * az, d01 = ax * bx + ay * by + az * bz, d11 = bx * bx + by * by + bz * bz;
+          const d20 = px * ax + py * ay + pz * az, d21 = px * bx + py * by + pz * bz, den = d00 * d11 - d01 * d01 || 1;
+          let l1 = (d11 * d20 - d01 * d21) / den, l2 = (d00 * d21 - d01 * d20) / den, l0 = 1 - l1 - l2;
+          l0 = Math.max(0, l0); l1 = Math.max(0, l1); l2 = Math.max(0, l2);
+          const sum = l0 + l1 + l2 || 1;
+          l0 /= sum; l1 /= sum; l2 /= sum;
+          r = l0 * cols[t * 9] + l1 * cols[t * 9 + 3] + l2 * cols[t * 9 + 6];
+          gg = l0 * cols[t * 9 + 1] + l1 * cols[t * 9 + 4] + l2 * cols[t * 9 + 7];
+          b = l0 * cols[t * 9 + 2] + l1 * cols[t * 9 + 5] + l2 * cols[t * 9 + 8];
+        }
+        // into the group whose colour is within 40 (per channel, roughly), else a new group, else the nearest
+        let best = -1, bd = Infinity;
+        for (let q = 0; q < K; q++) {
+          const gw = acc[o + q * 4 + 3];
+          if (!gw) { if (best < 0 || bd > 40 * 40 * 3) { best = q; bd = 40 * 40 * 3; } break; }
+          const d = (acc[o + q * 4] / gw - r) ** 2 + (acc[o + q * 4 + 1] / gw - gg) ** 2 + (acc[o + q * 4 + 2] / gw - b) ** 2;
+          if (d < bd) { bd = d; best = q; }
+        }
+        const go = o + best * 4;
+        acc[go] += r * w; acc[go + 1] += gg * w; acc[go + 2] += b * w; acc[go + 3] += w;
+      }
+      if ((t & 1023) === 0 && Date.now() - last > 150) { last = Date.now(); progress(0.85 * t / T); }
+    }
+    // outside: flood fill from the border (6 neighbours; never through the ground)
+    let q = new Int32Array(1 << 16), qh = 0, qn = 0;
+    const push = a => {
+      if (qn === q.length) { const q2 = new Int32Array(q.length * 2); for (let i = 0; i < qn; i++) q2[i] = q[(qh + i) & (q.length - 1)]; q = q2; qh = 0; }
+      q[(qh + qn) & (q.length - 1)] = a; qn++;
+    };
+    for (let j = 0; j < gy; j++) for (let k = 0; k < gz; k++) for (let i = 0; i < gx; i++) {
+      if (i > 0 && i < gx - 1 && k > 0 && k < gz - 1 && j < gy - 1) continue;
+      const g = at(i, j, k);
+      if (!G[g]) { G[g] = 2; push(g); }
+    }
+    const sx = 1, sz = gx, sy = gx * gz;
+    while (qn) {
+      const g = q[qh]; qh = (qh + 1) & (q.length - 1); qn--;
+      const i = g % gx, k = Math.floor(g / gx) % gz, j = Math.floor(g / sy);
+      if (i > 0 && !G[g - sx]) { G[g - sx] = 2; push(g - sx); }
+      if (i < gx - 1 && !G[g + sx]) { G[g + sx] = 2; push(g + sx); }
+      if (k > 0 && !G[g - sz]) { G[g - sz] = 2; push(g - sz); }
+      if (k < gz - 1 && !G[g + sz]) { G[g + sz] = 2; push(g + sz); }
+      if (j > 0 && !G[g - sy]) { G[g - sy] = 2; push(g - sy); }
+      if (j < gy - 1 && !G[g + sy]) { G[g + sy] = 2; push(g + sy); }
+    }
+    progress(0.95);
+    // the shell: surface voxels next to the outside; faces: +x 1, -x 2, +y 4, -y 8, +z 16, -z 32
+    let cap = 65536, ijk = new Uint16Array(cap * 3), rgb = new Uint8Array(cap * 3), share = new Uint8Array(cap), faces = new Uint8Array(cap), n = 0;
+    let surface = 0;
+    for (let j = 0; j < gy - 1; j++) for (let k = 1; k < gz - 1; k++) for (let i = 1; i < gx - 1; i++) {
+      const g = at(i, j, k);
+      if (G[g] !== 1) continue;
+      surface++;
+      const f = (G[g + sx] === 2 ? 1 : 0) | (G[g - sx] === 2 ? 2 : 0) | (G[g + sy] === 2 ? 4 : 0) | (j > 0 && G[g - sy] === 2 ? 8 : 0)
+        | (G[g + sz] === 2 ? 16 : 0) | (G[g - sz] === 2 ? 32 : 0);
+      if (!f) continue;
+      if (n === cap) {
+        cap *= 2;
+        const a = new Uint16Array(cap * 3); a.set(ijk); ijk = a;
+        const b = new Uint8Array(cap * 3); b.set(rgb); rgb = b;
+        const c = new Uint8Array(cap); c.set(share); share = c;
+        const d = new Uint8Array(cap); d.set(faces); faces = d;
+      }
+      const o = slot.get(g) * STRIDE, wp = acc[o + K * 4];
+      let top = 0, wc = 0;
+      for (let q = 0; q < K; q++) { wc += acc[o + q * 4 + 3]; if (acc[o + q * 4 + 3] > acc[o + top * 4 + 3]) top = q; }
+      const tw = acc[o + top * 4 + 3];
+      ijk[n * 3] = i - 1; ijk[n * 3 + 1] = j; ijk[n * 3 + 2] = k - 1;
+      if (tw > 0) for (let c = 0; c < 3; c++) rgb[n * 3 + c] = Math.round(acc[o + top * 4 + c] / tw);
+      share[n] = Math.round(255 * wc / (wc + wp || 1));   // how much of it the file coloured (the rest: the chosen colour)
+      faces[n] = f;
+      n++;
+    }
+    return { nx, ny, nz, n, surface, ijk: ijk.slice(0, n * 3), rgb: rgb.slice(0, n * 3), share: share.slice(0, n), faces: faces.slice(0, n) };
+  }
+  return { voxelize, triBox };
+}
+
+function modelWorkerMain() {
+  const lib = makeModelVoxelLib();
+  let mesh = null;
+  onmessage = e => {
+    const m = e.data;
+    if (m.mesh) { mesh = m.mesh; return; }
+    try {
+      const out = lib.voxelize({ ...mesh, ...m.job }, p => postMessage({ id: m.id, progress: p }));
+      postMessage({ id: m.id, vox: out }, [out.ijk.buffer, out.rgb.buffer, out.share.buffer, out.faces.buffer]);
+    } catch (err) {
+      postMessage({ id: m.id, error: String(err && err.message || err) });
+    }
+  };
+}
+
+// ── State ──────────────────────────────────────────
+const modelState = {
+  mesh: null, worker: null, workerUrl: null, workerBusy: false,
+  job: 0, jobKey: '', jobLayout: null, vox: null, voxKey: '', voxLayout: null, voxTimer: 0, pending: false,
+  layout: null, colours: null, blockColour: 2,
+};
+
+/** Block colours (seen from above, as the pixel art uses them) for one environment: [{ id, color, rgb, lab }]. */
+function modelPalette(env) {
+  return PIXEL_PALETTE[env].filter(p => p.id === MODEL_BLOCK_ID).map(p => ({ ...p, lab: rgbToOklab(p.rgb) }));
+}
+
+// ── Orientation and size ───────────────────────────
+const deg = a => a * Math.PI / 180;
+function mat3Mul(a, b) {
+  const r = new Array(9);
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) r[i * 3 + j] = a[i * 3] * b[j] + a[i * 3 + 1] * b[3 + j] + a[i * 3 + 2] * b[6 + j];
+  return r;
+}
+/**
+ * File coordinates → world (Y up): first the file's up axis is turned to Y, then roll (about the
+ * world's Z), pitch (about X) and spin (about the vertical).
+ */
+function modelRotation() {
+  const up = $('modelUp').value;
+  const base = up === 'z' ? [1, 0, 0, 0, 0, 1, 0, -1, 0] : up === 'x' ? [0, 1, 0, 1, 0, 0, 0, 0, -1] : [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const y = deg(num('modelSpin', 0)), p = deg(num('modelPitch', 0)), r = deg(num('modelRoll', 0));
+  const Ry = [Math.cos(y), 0, Math.sin(y), 0, 1, 0, -Math.sin(y), 0, Math.cos(y)];
+  const Rx = [1, 0, 0, 0, Math.cos(p), -Math.sin(p), 0, Math.sin(p), Math.cos(p)];
+  const Rz = [Math.cos(r), -Math.sin(r), 0, Math.sin(r), Math.cos(r), 0, 0, 0, 1];
+  return mat3Mul(Ry, mat3Mul(Rx, mat3Mul(Rz, base)));
+}
+
+/** Where everything goes for the current orientation and size (in voxels and game units). */
+function modelLayout() {
+  const { tris } = modelState.mesh, R = modelRotation();
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < tris.length; i += 3) {
+    const x = tris[i], y = tris[i + 1], z = tris[i + 2];
+    for (let a = 0; a < 3; a++) {
+      const w = R[a * 3] * x + R[a * 3 + 1] * y + R[a * 3 + 2] * z;
+      if (w < lo[a]) lo[a] = w;
+      if (w > hi[a]) hi[a] = w;
+    }
+  }
+  const ext = hi.map((h, a) => h - lo[a]), longest = Math.max(...ext) || 1;
+  const side = clamp(int('modelSizeValue', 30), 1, MODEL_MAX_SIDE);
+  const s = side / longest;   // blocks per file unit
+  const cells = [ext[0] * s, ext[1] * s * 4, ext[2] * s];
+  const [nx, ny, nz] = cells.map(c => Math.max(1, Math.ceil(c - 1e-6)));
+  // centred in its voxel box; resting on the ground
+  const off = [(nx - cells[0]) / 2 - lo[0] * s, -lo[1] * s * 4, (nz - cells[2]) / 2 - lo[2] * s];
+  // The car starts on the ground in front of the model, facing it (-Z): far enough back that the model
+  // fills the upper half of the screen (70° view, 16:10) - the horizon is at the middle.
+  const tan = Math.tan(deg(35));
+  const D = Math.max(12, Math.ceil(Math.max(ny / (0.88 * tan), 2 * nx / (0.9 * tan * 1.6))) + 2);
+  const ox = -2 * nx, oz = -D - 4 * nz;
+  return { R, s, off, nx, ny, nz, side, ox, oz, D, far: D + 4 * nz, voxels: (nx + 2) * (ny + 1) * (nz + 2), lo, ext };
+}
+
+// ── Building the blocks ────────────────────────────
+function modelWorker() {
+  if (!modelState.workerUrl) {
+    const src = `'use strict';\n${makeModelVoxelLib}\n(${modelWorkerMain})();\n`;
+    modelState.workerUrl = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+  }
+  if (!modelState.worker) {
+    const w = new Worker(modelState.workerUrl);
+    w.onmessage = onModelWorkerMessage;
+    w.postMessage({ mesh: { tris: modelState.mesh.tris, cols: modelState.mesh.cols, has: modelState.mesh.has } });
+    modelState.worker = w;
+  }
+  return modelState.worker;
+}
+
+function stopModelWorker() {
+  modelState.worker?.terminate();
+  modelState.worker = null;
+  modelState.workerBusy = false;
+}
+
+/** Re-voxelise for the current settings (a running job is dropped: the worker is replaced). */
+function rebuildModel() {
+  if (!modelState.mesh) return;
+  modelState.pending = false;
+  const L = modelLayout();
+  modelState.layout = L;
+  modelView.setMeshTransform(L);
+  updateModelHints();
+  if (L.voxels > MODEL_MAX_VOXELS) {
+    const maxSide = Math.floor(L.side * Math.cbrt(MODEL_MAX_VOXELS / L.voxels));
+    modelState.vox = null;
+    showModelError(`Too big to build: at ${L.side} blocks the model needs a ${L.nx} × ${L.ny} × ${L.nz} box. Up to about ${maxSide} blocks works for this model in this position.`);
+    return;
+  }
+  const key = JSON.stringify([L.R, L.side]);
+  if (key === modelState.voxKey && modelState.vox) { finishModel(); return; }
+  if (modelState.workerBusy) stopModelWorker();
+  const id = ++modelState.job;
+  modelState.jobKey = key;
+  modelState.jobLayout = L;
+  modelState.workerBusy = true;
+  setModelBusy('Building the blocks…');
+  modelWorker().postMessage({ id, job: { R: L.R, s: L.s, off: L.off, nx: L.nx, ny: L.ny, nz: L.nz } });
+}
+
+function onModelWorkerMessage(e) {
+  const m = e.data;
+  if (m.id !== modelState.job) return;
+  if (m.progress !== undefined) { setModelBusy(`Building the blocks… ${Math.round(m.progress * 100)} %`); return; }
+  modelState.workerBusy = false;
+  if (m.error) { showModelError('Could not build the blocks: ' + m.error); return; }
+  modelState.vox = m.vox;
+  modelState.voxKey = modelState.jobKey;
+  modelState.voxLayout = modelState.jobLayout;
+  finishModel();
+}
+
+/** Colours for the voxels (from the file, or the one chosen colour), stats, preview and code. */
+function finishModel() {
+  const vox = modelState.vox, L = modelState.voxLayout;
+  if (!vox || !L) return;
+  const env = $('modelEnv').value, palette = modelPalette(env);
+  const fromFile = $('modelColours').value === 'file' && modelState.mesh.cols;
+  const pick = palette.findIndex(p => p.color === modelState.blockColour);
+  const chosen = palette[pick >= 0 ? pick : 0];
+  const idx = new Uint8Array(vox.n), cache = new Map();
+  const mixed = fromFile ? new Uint8Array(vox.n * 3) : null;
+  for (let i = 0; i < vox.n; i++) {
+    if (!fromFile) { idx[i] = pick >= 0 ? pick : 0; continue; }
+    const a = vox.share[i] / 255;
+    const rgb = [0, 1, 2].map(c => Math.round(vox.rgb[i * 3 + c] * a + chosen.rgb[c] * (1 - a)));
+    mixed.set(rgb, i * 3);
+    const key = rgb[0] << 16 | rgb[1] << 8 | rgb[2];
+    let m = cache.get(key);
+    if (m === undefined) { m = nearest(palette, rgb).index; cache.set(key, m); }
+    idx[i] = m;
+  }
+  const counts = new Uint32Array(palette.length);
+  for (let i = 0; i < vox.n; i++) counts[idx[i]]++;
+  modelState.colours = { palette, idx, counts, env };
+  modelState.hard = fromFile ? hardColourStats(fn => { const step = Math.max(1, Math.floor(vox.n / 200000)); for (let i = 0; i < vox.n; i += step) fn(mixed[i * 3], mixed[i * 3 + 1], mixed[i * 3 + 2]); }, palette) : null;
+  modelView.setBlocks(vox, palette, idx, L);
+  modelView.setScene({ ground: PIXEL_PALETTE[env].find(p => p.id === null).rgb, L });
+  setModelBusy('');
+  refreshModelStats();
+  renderModelLegend();
+  updateModelHints();
+  scheduleCode('model', 0);
+}
+
+function showModelError(msg) {
+  setModelBusy('');
+  $('modelBadge').textContent = msg;
+  modelView.setBlocks(null);
+  refreshModelStats();
+  scheduleCode('model', 0);
+}
+
+function setModelBusy(msg) {
+  $('modelBadge').textContent = msg;
+  if (msg) scheduleCode('model', 0);   // the old code no longer fits: say so straight away
+}
+
+// ── Stats, legend, hints ───────────────────────────
+function refreshModelStats() {
+  if (state.mode !== 'model') return;
+  const m = modelState.mesh, v = modelState.vox, L = modelState.layout;
+  setStat('A', m ? (m.tris.length / 9).toLocaleString() : '-');
+  setStat('B', v ? v.n.toLocaleString() : '-');
+  setStat('C', v && modelState.colours ? String(modelState.colours.counts.filter(Boolean).length) : '-');
+  setStat('D', L ? `${L.nx} × ${(L.ny / 4).toFixed(L.ny % 4 ? 2 : 0).replace(/\.?0+$/, '')} × ${L.nz}` : '-');
+  $('modelCount').textContent = v ? v.n.toLocaleString() : '0';
+  $('modelDims').textContent = L ? `${L.nx} × ${L.nz}, ${L.ny} layers` : '-';
+}
+
+function renderModelLegend() {
+  const c = modelState.colours;
+  if (!c) { $('modelLegend').replaceChildren(); return; }
+  const rows = [];
+  c.palette.forEach((p, i) => {
+    if (!c.counts[i]) return;
+    const row = document.createElement('div');
+    row.className = 'map-row';
+    const sw = document.createElement('div');
+    sw.className = 'swatch';
+    sw.style.background = cssRgb(p.rgb);
+    const label = document.createElement('span');
+    label.textContent = `Block · ID ${p.id}, colour ${p.color}`;
+    const count = document.createElement('span');
+    count.className = 'legend-count';
+    count.textContent = c.counts[i].toLocaleString();
+    row.append(sw, label, count);
+    rows.push([c.counts[i], row]);
+  });
+  $('modelLegend').replaceChildren(...rows.sort((a, b) => b[0] - a[0]).map(r => r[1]));
+}
+
+function updateModelHints() {
+  const m = modelState.mesh, L = modelState.layout, v = modelState.vox;
+  // colour source
+  const info = [];
+  if (m) {
+    info.push(`${m.name}: ${(m.tris.length / 9).toLocaleString()} triangles.`);
+    info.push(m.cols ? `Colours from the file (${m.colourInfo}).` : 'The file has no colours: the model is built in the colour picked below.');
+    if (m.note) info.push(m.note);
+  }
+  $('modelInfo').textContent = info.join(' ') || 'STL, 3MF, OBJ (choose its .mtl file with it) or PLY.';
+  const fileOpt = $('modelColours').querySelector('option[value="file"]');
+  fileOpt.disabled = !(m && m.cols);
+  const fileBtn = $('modelColours').nextElementSibling?.querySelector('button');
+  if (fileBtn) { fileBtn.disabled = fileOpt.disabled; fileBtn.title = fileOpt.disabled ? 'This file has no colours' : ''; }
+  if (!(m && m.cols) && $('modelColours').value === 'file') { $('modelColours').value = 'one'; $('modelColours')._syncSeg?.(); }
+  $('modelColourPick').hidden = !!(m && m.cols && $('modelColours').value === 'file' && m.has.every(Boolean));
+  $('modelColourPickLabel').textContent = m && m.cols && $('modelColours').value === 'file' ? 'Colour for the parts the file leaves uncoloured' : 'Colour';
+  // size / view distance / part count
+  const warn = [];
+  if (L) {
+    $('modelSizeHint').textContent = `Longest side ${L.side} blocks: ${L.nx} × ${L.nz} blocks on the ground, ${L.ny} layers high (4 layers = 1 block). `
+      + `The car starts ${L.D} units (${(L.D * 5).toLocaleString()} m) in front of it, facing it; press / in the game for the spectator camera to fly around it.`;
+    if (L.far > MODEL_VIEW_FAR) warn.push(`The back of the model is ${L.far.toLocaleString()} units from the start, past the game's 2,000-unit view distance: fly closer with the spectator camera (/) to see all of it.`);
+  }
+  if (v && v.n > MODEL_PART_WARN) warn.push(`${v.n.toLocaleString()} blocks: the game may take a long time to load this, or not manage it. A smaller size uses far fewer blocks.`);
+  $('modelWarn').textContent = warn.join(' ');
+  $('modelWarn').hidden = !warn.length;
+  // colours the blocks can't show well
+  renderColourWarning($('modelColorWarn'), modelState.hard, 'of the model');
+}
+
+// ── Track code ─────────────────────────────────────
+function buildModelLines() {
+  const v = modelState.vox, L = modelState.voxLayout, c = modelState.colours;
+  if (!v || !L || !c || !v.n) return [];
+  const lines = c.palette.map(p => ({ id: MODEL_BLOCK_ID, color: p.color, rot: 0, packed: null, n: 0, unique: true }));
+  lines.forEach((l, i) => { l.packed = new Int32Array(c.counts[i] * 3); });
+  for (let i = 0; i < v.n; i++) {
+    const l = lines[c.idx[i]], o = l.n++ * 3;
+    l.packed[o] = L.ox + 4 * v.ijk[i * 3] + 2;      // a Block covers x - 2 .. x + 1
+    l.packed[o + 1] = v.ijk[i * 3 + 1];
+    l.packed[o + 2] = L.oz + 4 * v.ijk[i * 3 + 2] + 2;
+  }
+  const out = lines.filter(l => l.n);
+  out.push({ id: BLOCK.START, rot: 0, points: [{ x: 0, y: 0, z: 0 }] });   // faces -Z, towards the model
+  return out;
+}
+
+async function generateModel() {
+  if (!modelState.mesh) { showNoCode('Choose a 3D model to start'); return; }
+  if (modelState.pending || modelState.workerBusy || !modelState.vox || modelState.voxKey !== JSON.stringify([modelState.layout?.R, modelState.layout?.side])) {
+    showNoCode($('modelBadge').textContent || 'Building the blocks…');
+    return;
+  }
+  const lines = buildModelLines();
+  if (!lines.length) { showNoCode('Nothing to build'); return; }
+  const env = ENVIRONMENTS.indexOf(modelState.colours.env);
+  emitCode(await encodeTrack(lines, text('modelTrackName', '3D Model'), text('modelAuthor', 'Builder'), env, MODEL_SUN), lines);
+}
+CODE_MAKERS.model = generateModel;
+
+// ── Loading a file ─────────────────────────────────
+async function loadModelFiles(files) {
+  try {
+    setModelBusy('Reading the file…');
+    const mesh = await readModelFiles(files);
+    stopModelWorker();
+    modelState.mesh = mesh;
+    modelState.vox = null; modelState.voxKey = '';
+    // 3D printing files (STL, 3MF, PLY) usually have Z up; OBJ files Y up
+    $('modelUp').value = /\.obj$/i.test(mesh.name) ? 'y' : 'z';
+    $('modelUp')._syncSeg?.();
+    for (const id of ['modelSpin', 'modelPitch', 'modelRoll']) { $(id).value = 0; $(id).dispatchEvent(new Event('input')); }
+    $('modelColours').value = mesh.cols ? 'file' : 'one';
+    $('modelColours')._syncSeg?.();
+    showModelView();
+    modelView.setMesh(mesh);
+    modelView.resetCamera = true;
+    $('modelFileError').hidden = true;
+    log(`Loaded ${mesh.name}: ${(mesh.tris.length / 9).toLocaleString()} triangles${mesh.cols ? ', with colours' : ''}`, 'ok');
+    rebuildModel();
+  } catch (e) {
+    // a file that can't be read is the file's problem, not the page's: say so, keep the last model
+    setModelBusy('');
+    const name = [...files].map(f => f.name).join(' + ');
+    let msg = e instanceof RangeError || e instanceof TypeError || !e.message
+      ? `Could not read ${name}: the file seems damaged, or it is not a 3D model.` : e.message;
+    if (!msg.includes(name)) msg = `${name}: ${msg}`;
+    log(msg, 'err');
+    dbg('Model file: ' + (e.stack || e.message), 'err');
+    toast(msg);
+    // (stays in the panel: the status line goes back to the code of the last model)
+    $('modelFileError').textContent = msg + (modelState.mesh ? ` Still using ${modelState.mesh.name}.` : '');
+    $('modelFileError').hidden = false;
+    if (modelState.mesh) { scheduleCode('model', 0); updateModelHints(); }
+  }
+}
+
+function showModelView() {
+  const on = state.mode === 'model';
+  $('modelWrap').hidden = !(on && modelState.mesh);
+  $('modelEmpty').hidden = !(on && !modelState.mesh);
+  if (on && modelState.mesh) modelView.draw();
+}
+
+function renderModelColourPick() {
+  const box = $('modelColourSwatches');
+  box.replaceChildren(...modelPalette($('modelEnv').value).map(p => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'swatch-pick' + (p.color === modelState.blockColour ? ' on' : '');
+    b.style.background = cssRgb(p.rgb);
+    b.title = `Block colour ${p.color}`;
+    b.setAttribute('aria-label', `Block colour ${p.color}`);
+    b.setAttribute('aria-pressed', p.color === modelState.blockColour);
+    b.addEventListener('click', () => { modelState.blockColour = p.color; renderModelColourPick(); finishModel(); });
+    return b;
+  }));
+}
+
+function initModel() {
+  const drop = $('modelDrop');
+  $('modelUpload').addEventListener('change', () => {
+    const files = $('modelUpload').files;
+    drop.classList.toggle('has-file', !!files.length);
+    $('modelName').innerHTML = files.length ? '<b></b>' : '<b>Drop a 3D model</b> or click to choose';
+    if (files.length) { $('modelName').firstChild.textContent = [...files].map(f => f.name).join(' + '); loadModelFiles(files); }
+  });
+  drop.addEventListener('dragover', () => drop.classList.add('over'));
+  for (const ev of ['dragleave', 'drop']) drop.addEventListener(ev, () => drop.classList.remove('over'));
+  // size: slider and number box in step; rebuild shortly after the last change
+  const later = () => {
+    clearTimeout(modelState.voxTimer);
+    if (!modelState.mesh) return;
+    modelState.pending = true;   // the code is out of date from now on, not only once the rebuild starts
+    setModelBusy('Building the blocks…');
+    modelState.voxTimer = setTimeout(rebuildModel, 150);
+  };
+  $('modelSize').addEventListener('input', () => { $('modelSizeValue').value = $('modelSize').value; later(); });
+  $('modelSizeValue').addEventListener('change', () => {
+    $('modelSizeValue').value = clamp(int('modelSizeValue', 30), 1, MODEL_MAX_SIDE);
+    $('modelSize').value = Math.min(+$('modelSize').max, $('modelSizeValue').value);
+    later();
+  });
+  // turning: the preview follows at once (the model itself), the blocks shortly after
+  for (const id of ['modelSpin', 'modelPitch', 'modelRoll']) {
+    bindRangeOutput(id, v => v + '°');
+    $(id).addEventListener('input', () => { if (modelState.mesh) { modelState.layout = modelLayout(); modelView.setMeshTransform(modelState.layout); modelView.showMeshWhileBusy(); } later(); });
+  }
+  $('modelUp').addEventListener('change', later);
+  $('modelTurnReset').addEventListener('click', () => {
+    for (const id of ['modelSpin', 'modelPitch', 'modelRoll']) { $(id).value = 0; $(id).dispatchEvent(new Event('input')); }
+  });
+  for (const [id, by] of [['modelSpinL', -90], ['modelSpinR', 90], ['modelTipF', 90], ['modelTipS', 90]]) {
+    $(id).addEventListener('click', () => {
+      const target = id.startsWith('modelSpin') ? 'modelSpin' : id === 'modelTipF' ? 'modelPitch' : 'modelRoll';
+      let a = +$(target).value + by;
+      a = ((a + 180) % 360 + 360) % 360 - 180;
+      $(target).value = a; $(target).dispatchEvent(new Event('input'));
+    });
+  }
+  $('modelColours').addEventListener('change', () => { updateModelHints(); finishModel(); });
+  $('modelEnv').addEventListener('change', () => { renderModelColourPick(); finishModel(); });
+  $('modelShow').addEventListener('change', () => modelView.show($('modelShow').value));
+  for (const id of ['modelTrackName', 'modelAuthor'])
+    for (const ev of ['input', 'change']) $(id).addEventListener(ev, () => scheduleCode('model', 400));
+  renderModelColourPick();
+  updateModelHints();
+  modelView.init($('modelCanvas'), {
+    // Shift + drag turns the model itself (spin left / right, tip forward / back)
+    onTurn: (dx, dy) => {
+      const turn = (id, d) => { let a = Math.round(+$(id).value + d); a = ((a + 180) % 360 + 360) % 360 - 180; $(id).value = a; $(id).dispatchEvent(new Event('input')); };
+      if (dx) turn('modelSpin', dx);
+      if (dy) turn('modelPitch', dy);
+    },
+  });
+}

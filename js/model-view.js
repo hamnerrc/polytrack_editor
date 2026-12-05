@@ -1,0 +1,247 @@
+'use strict';
+// ══════════════════════════════════════════════════
+// 3D PREVIEW OF A MODEL (WebGL)
+// ══════════════════════════════════════════════════
+// Shows the blocks as they will be built (or the model itself), on the ground, with the start block
+// in front. Drag to look around, scroll to zoom, double-click to reset; Shift + drag turns the model.
+// World coordinates are the game's units (1 block = 4 × 1 × 4 units), Y up; the car faces -Z.
+
+const modelView = (() => {
+  let gl = null, canvas = null, prog = null, loc = {}, uint32 = true;
+  const objs = { blocks: null, mesh: null, ground: null, start: null };
+  const cam = { az: 0.6, el: 0.42, dist: 100, target: [0, 0, 0] };
+  let meshM = null, meshN = null, show = 'blocks', busyMesh = false, frame = 0, onTurn = null;
+  const api = { ok: false, resetCamera: true };
+
+  // ── small matrix helpers (column-major, as WebGL wants them) ──
+  const mul = (a, b) => {
+    const r = new Float32Array(16);
+    for (let c = 0; c < 4; c++) for (let rI = 0; rI < 4; rI++) {
+      let s = 0;
+      for (let k = 0; k < 4; k++) s += a[k * 4 + rI] * b[c * 4 + k];
+      r[c * 4 + rI] = s;
+    }
+    return r;
+  };
+  const perspective = (fovy, aspect, near, far) => {
+    const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
+    return new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0]);
+  };
+  const lookAt = (e, t, u) => {
+    let zx = e[0] - t[0], zy = e[1] - t[1], zz = e[2] - t[2];
+    let l = Math.hypot(zx, zy, zz) || 1; zx /= l; zy /= l; zz /= l;
+    let xx = u[1] * zz - u[2] * zy, xy = u[2] * zx - u[0] * zz, xz = u[0] * zy - u[1] * zx;
+    l = Math.hypot(xx, xy, xz) || 1; xx /= l; xy /= l; xz /= l;
+    const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+    return new Float32Array([xx, yx, zx, 0, xy, yy, zy, 0, xz, yz, zz, 0,
+      -(xx * e[0] + xy * e[1] + xz * e[2]), -(yx * e[0] + yy * e[1] + yz * e[2]), -(zx * e[0] + zy * e[1] + zz * e[2]), 1]);
+  };
+  const IDENT = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  const IDENT3 = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
+
+  const VS = `attribute vec3 a_pos; attribute vec4 a_col; attribute vec3 a_nrm;
+    uniform mat4 u_mvp; uniform mat4 u_model; uniform mat3 u_nrm; varying vec3 v_col;
+    void main() {
+      vec3 n = normalize(u_nrm * a_nrm);
+      float shade = 0.5 + 0.5 * max(dot(n, normalize(vec3(0.35, 1.0, 0.6))), 0.0);
+      v_col = a_col.rgb * min(shade, 1.0);
+      gl_Position = u_mvp * u_model * vec4(a_pos, 1.0);
+    }`;
+  const FS = `precision mediump float; varying vec3 v_col; uniform float u_dim;
+    void main() { gl_FragColor = vec4(mix(v_col, vec3(0.6), u_dim), 1.0); }`;
+
+  function init(c, opts = {}) {
+    canvas = c;
+    onTurn = opts.onTurn || null;
+    gl = c.getContext('webgl2', { antialias: true }) || c.getContext('webgl', { antialias: true });
+    if (!gl) return false;
+    if (!(typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext)) uint32 = !!gl.getExtension('OES_element_index_uint');
+    const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
+    prog = gl.createProgram();
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS));
+    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
+    gl.linkProgram(prog);
+    for (const a of ['a_pos', 'a_col', 'a_nrm']) loc[a] = gl.getAttribLocation(prog, a);
+    for (const u of ['u_mvp', 'u_model', 'u_nrm', 'u_dim']) loc[u] = gl.getUniformLocation(prog, u);
+    gl.enable(gl.DEPTH_TEST);
+    api.ok = true;
+    // looking around
+    let drag = null;
+    c.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, shift: e.shiftKey, ax: 0, ay: 0 }; c.setPointerCapture(e.pointerId); });
+    c.addEventListener('pointermove', e => {
+      if (!drag) return;
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      drag.x = e.clientX; drag.y = e.clientY;
+      if (drag.shift && onTurn) {
+        drag.ax += dx * 0.5; drag.ay += dy * 0.5;
+        const tx = Math.trunc(drag.ax), ty = Math.trunc(drag.ay);
+        if (tx || ty) { drag.ax -= tx; drag.ay -= ty; onTurn(tx, ty); }
+        return;
+      }
+      cam.az -= dx * 0.008;
+      cam.el = Math.max(-0.15, Math.min(1.55, cam.el + dy * 0.008));
+      draw();
+    });
+    const end = () => { drag = null; };
+    c.addEventListener('pointerup', end);
+    c.addEventListener('pointercancel', end);
+    c.addEventListener('wheel', e => { e.preventDefault(); cam.dist = Math.max(2, cam.dist * Math.exp(e.deltaY * 0.0012)); draw(); }, { passive: false });
+    c.addEventListener('dblclick', () => { api.resetCamera = true; frameCamera(); draw(); });
+    return true;
+  }
+
+  /** A drawable from vertex data: pos Float32 (3), col Uint8 (4), nrm Int8 (4); idx optional. */
+  function makeObj(pos, col, nrm, idx) {
+    const o = { count: idx ? idx.length : pos.length / 3, idx: !!idx, bufs: [] };
+    const buf = (target, data) => { const b = gl.createBuffer(); gl.bindBuffer(target, b); gl.bufferData(target, data, gl.STATIC_DRAW); o.bufs.push(b); return b; };
+    o.pos = buf(gl.ARRAY_BUFFER, pos); o.col = buf(gl.ARRAY_BUFFER, col); o.nrm = buf(gl.ARRAY_BUFFER, nrm);
+    if (idx) o.ib = buf(gl.ELEMENT_ARRAY_BUFFER, idx);
+    return o;
+  }
+  function freeObj(o) { if (o) for (const b of o.bufs) gl.deleteBuffer(b); }
+
+  /** Boxes [x0, y0, z0, x1, y1, z1, rgb, faceMask] as quads. */
+  function boxesObj(boxes) {
+    let faces = 0;
+    for (const b of boxes) for (let f = 0; f < 6; f++) if (b[7] & (1 << f)) faces++;
+    const pos = new Float32Array(faces * 12), col = new Uint8Array(faces * 16), nrm = new Int8Array(faces * 16), idx = new Uint32Array(faces * 6);
+    let q = 0;
+    for (const [x0, y0, z0, x1, y1, z1, rgb, mask] of boxes) quads(x0, y0, z0, x1, y1, z1, rgb[0], rgb[1], rgb[2], mask);
+    function quads(x0, y0, z0, x1, y1, z1, r, g, b, mask) {
+      for (let f = 0; f < 6; f++) {
+        if (!(mask & (1 << f))) continue;
+        const c = FACE[f](x0, y0, z0, x1, y1, z1);
+        pos.set(c, q * 12);
+        for (let v = 0; v < 4; v++) { col.set([r, g, b, 255], q * 16 + v * 4); nrm.set(FACE_N[f], q * 16 + v * 4); }
+        idx.set([q * 4, q * 4 + 1, q * 4 + 2, q * 4, q * 4 + 2, q * 4 + 3], q * 6);
+        q++;
+      }
+    }
+    return makeObj(pos, col, nrm, idx);
+  }
+  // faces: +x, -x, +y, -y, +z, -z (counter-clockwise from outside)
+  const FACE = [
+    (x0, y0, z0, x1, y1, z1) => [x1, y0, z0, x1, y1, z0, x1, y1, z1, x1, y0, z1],
+    (x0, y0, z0, x1, y1, z1) => [x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0],
+    (x0, y0, z0, x1, y1, z1) => [x0, y1, z0, x0, y1, z1, x1, y1, z1, x1, y1, z0],
+    (x0, y0, z0, x1, y1, z1) => [x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1],
+    (x0, y0, z0, x1, y1, z1) => [x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1],
+    (x0, y0, z0, x1, y1, z1) => [x0, y0, z0, x0, y1, z0, x1, y1, z0, x1, y0, z0],
+  ];
+  const FACE_N = [[127, 0, 0, 0], [-127, 0, 0, 0], [0, 127, 0, 0], [0, -127, 0, 0], [0, 0, 127, 0], [0, 0, -127, 0]];
+
+  /** The model itself (file coordinates; placed with the transform of setMeshTransform). */
+  function setMesh(mesh) {
+    if (!gl) return;
+    freeObj(objs.mesh);
+    const T = mesh.tris.length / 9, step = Math.max(1, Math.ceil(T / 2e6));   // huge models: a sample of the triangles
+    const n = Math.ceil(T / step);
+    const pos = new Float32Array(n * 9), col = new Uint8Array(n * 12), nrm = new Int8Array(n * 12);
+    let o = 0;
+    for (let t = 0; t < T; t += step, o++) {
+      const p = mesh.tris.subarray(t * 9, t * 9 + 9);
+      pos.set(p, o * 9);
+      const ax = p[3] - p[0], ay = p[4] - p[1], az = p[5] - p[2], bx = p[6] - p[0], by = p[7] - p[1], bz = p[8] - p[2];
+      let nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+      const l = Math.hypot(nx, ny, nz) || 1;
+      nx = Math.round(nx / l * 127); ny = Math.round(ny / l * 127); nz = Math.round(nz / l * 127);
+      for (let v = 0; v < 3; v++) {
+        const c = mesh.cols && mesh.has[t] ? [mesh.cols[t * 9 + v * 3], mesh.cols[t * 9 + v * 3 + 1], mesh.cols[t * 9 + v * 3 + 2]] : [190, 190, 196];
+        col.set([c[0], c[1], c[2], 255], o * 12 + v * 4);
+        nrm.set([nx, ny, nz, 0], o * 12 + v * 4);
+      }
+    }
+    objs.mesh = makeObj(pos, col, nrm, null);
+    draw();
+  }
+
+  /** Place the model like the blocks: world = (ox + 4 X, Y, oz + 4 Z) of its voxel coordinates. */
+  function setMeshTransform(L) {
+    const k = 4 * L.s, R = L.R;
+    const t = [L.ox + 4 * L.off[0], L.off[1], L.oz + 4 * L.off[2]];
+    meshM = new Float32Array([k * R[0], k * R[3], k * R[6], 0, k * R[1], k * R[4], k * R[7], 0, k * R[2], k * R[5], k * R[8], 0, t[0], t[1], t[2], 1]);
+    meshN = new Float32Array([R[0], R[3], R[6], R[1], R[4], R[7], R[2], R[5], R[8]]);
+    cam.target = [L.ox + 2 * L.nx, L.ny / 2, L.oz + 2 * L.nz];
+    api.layout = L;
+    if (api.resetCamera) frameCamera();
+    draw();
+  }
+
+  function frameCamera() {
+    const L = api.layout;
+    if (!L) return;
+    const r = Math.hypot(4 * L.nx, L.ny, 4 * L.nz) / 2;
+    cam.dist = Math.max(10, r / Math.tan(deg(25)) * 1.15);
+    cam.az = 0.6; cam.el = 0.42;
+    api.resetCamera = false;
+  }
+
+  /** The blocks as built: one box per shell voxel, only its outside faces. */
+  function setBlocks(vox, palette, idx, L) {
+    if (!gl) return;
+    freeObj(objs.blocks); objs.blocks = null;
+    busyMesh = false;
+    if (vox && vox.n) {
+      const boxes = new Array(vox.n);
+      for (let i = 0; i < vox.n; i++) {
+        const x = L.ox + 4 * vox.ijk[i * 3], y = vox.ijk[i * 3 + 1], z = L.oz + 4 * vox.ijk[i * 3 + 2];
+        boxes[i] = [x, y, z, x + 4, y + 1, z + 4, palette[idx[i]].rgb, vox.faces[i]];
+      }
+      if (uint32) objs.blocks = boxesObj(boxes);
+    }
+    draw();
+  }
+
+  /** Ground (environment colour) and the start block (blue, with an arrow the way the car faces). */
+  function setScene({ ground, L }) {
+    if (!gl) return;
+    freeObj(objs.ground); freeObj(objs.start);
+    const pad = Math.max(40, 4 * Math.max(L.nx, L.nz));
+    const x0 = Math.min(L.ox, -4) - pad, x1 = Math.max(L.ox + 4 * L.nx, 4) + pad, z0 = L.oz - pad, z1 = 4 + pad;
+    objs.ground = boxesObj([[x0, -0.02, z0, x1, -0.01, z1, ground, 4]]);
+    objs.start = boxesObj([[-2, 0, -2, 2, 0.4, 2, [70, 120, 230], 63], [-0.5, 0.4, -2, 0.5, 0.45, 0.5, [240, 240, 255], 63]]);
+    draw();
+  }
+
+  function draw() {
+    if (!gl || frame) return;
+    frame = requestAnimationFrame(render);
+  }
+
+  function render() {
+    frame = 0;
+    if (!canvas.isConnected || canvas.offsetParent === null) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.max(1, Math.round(canvas.clientWidth * dpr)), h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    gl.viewport(0, 0, w, h);
+    gl.clearColor(155 / 255, 208 / 255, 1, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    const t = cam.target, d = cam.dist;
+    const eye = [t[0] + d * Math.sin(cam.az) * Math.cos(cam.el), t[1] + d * Math.sin(cam.el), t[2] + d * Math.cos(cam.az) * Math.cos(cam.el)];
+    const vp = mul(perspective(deg(50), w / h, Math.max(0.5, d / 500), d * 20 + 4000), lookAt(eye, t, [0, 1, 0]));
+    gl.useProgram(prog);
+    gl.uniformMatrix4fv(loc.u_mvp, false, vp);
+    const drawObj = (o, model = IDENT, nrm = IDENT3, dim = 0) => {
+      if (!o) return;
+      gl.uniformMatrix4fv(loc.u_model, false, model);
+      gl.uniformMatrix3fv(loc.u_nrm, false, nrm);
+      gl.uniform1f(loc.u_dim, dim);
+      gl.bindBuffer(gl.ARRAY_BUFFER, o.pos); gl.enableVertexAttribArray(loc.a_pos); gl.vertexAttribPointer(loc.a_pos, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, o.col); gl.enableVertexAttribArray(loc.a_col); gl.vertexAttribPointer(loc.a_col, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, o.nrm); gl.enableVertexAttribArray(loc.a_nrm); gl.vertexAttribPointer(loc.a_nrm, 3, gl.BYTE, true, 4, 0);
+      if (o.idx) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, o.ib); gl.drawElements(gl.TRIANGLES, o.count, gl.UNSIGNED_INT, 0); }
+      else gl.drawArrays(gl.TRIANGLES, 0, o.count);
+    };
+    drawObj(objs.ground);
+    drawObj(objs.start);
+    if ((show === 'mesh' || busyMesh || !objs.blocks) && objs.mesh && meshM) drawObj(objs.mesh, meshM, meshN, show === 'blocks' ? 0.15 : 0);
+    else drawObj(objs.blocks);
+  }
+
+  return Object.assign(api, {
+    init, setMesh, setMeshTransform, setBlocks, setScene, draw,
+    show(m) { show = m; draw(); },
+    showMeshWhileBusy() { busyMesh = true; draw(); },
+  });
+})();

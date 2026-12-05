@@ -103,6 +103,7 @@ async function makeImage(name, w, h, kind) {
     const c = document.createElement('canvas'); c.width = w; c.height = h;
     const x = c.getContext('2d');
     if (kind === 'transparent') { /* nothing */ }
+    else if (Array.isArray(kind)) kind.forEach((rgb, i) => { x.fillStyle = `rgb(${rgb.join(',')})`; x.fillRect(Math.floor(i * w / kind.length), 0, Math.ceil(w / kind.length), h); });   // stripes
     else if (kind === 'noise') { const d = x.createImageData(w, h); for (let i = 0; i < d.data.length; i++) d.data[i] = (i % 4 === 3) ? 255 : Math.random() * 256; x.putImageData(d, 0, 0); }
     else if (kind === 'halfalpha') { const g = x.createLinearGradient(0, 0, w, 0); g.addColorStop(0, 'rgba(255,0,0,0)'); g.addColorStop(1, 'rgba(0,0,255,1)'); x.fillStyle = g; x.fillRect(0, 0, w, h); }
     else { const g = x.createLinearGradient(0, 0, w, h); g.addColorStop(0, '#f00'); g.addColorStop(.5, '#0f0'); g.addColorStop(1, '#00f'); x.fillStyle = g; x.fillRect(0, 0, w, h); x.fillStyle = '#fff'; x.fillRect(w / 4, h / 4, w / 2, h / 2); }
@@ -214,6 +215,29 @@ async function pixelTests() {
     await checkErrors();
   }
   await setFields(tool, { offsetX: 0, offsetY: 0, offsetZ: 0 });
+  // colours the blocks can't show well: a warning (the picture is still built), and none for a picture
+  // made only of colours the blocks have
+  for (const target of ['game', 'upright', 'preview']) {
+    step = `pixel ${target} colour warning`;
+    await upload(imgs.half);
+    await setFields(tool, { pixelTarget: target, pixelEnv: 'Summer', pixelDither: false, resValue: 32 });
+    await settle(60000);
+    const pal = await tool.evaluate(() => state.pixels.palette.map(p => p.rgb.map(Math.round)));
+    const far = await tool.evaluate(() => {   // the colour least like any block colour
+      let best = null, bd = -1;
+      for (let r = 0; r < 256; r += 17) for (let g = 0; g < 256; g += 17) for (let b = 0; b < 256; b += 17) { const m = nearest(state.pixels.palette, [r, g, b]); if (m.dist > bd) { bd = m.dist; best = [r, g, b]; } }
+      return { rgb: best, d: Math.sqrt(bd) };
+    });
+    for (const [kind, expectWarn] of [[pal, false], [[far.rgb], true]]) {
+      await upload(await makeImage(`colours-${target}-${expectWarn ? 'far' : 'palette'}.png`, 64, 32, kind));
+      await settle(60000);
+      const w = await tool.evaluate(() => ({ shown: !$('colorWarn').hidden, text: $('colorWarn').textContent, share: state.pixels.hardColours.share }));
+      console.log(`  · ${step} ${expectWarn ? `far colour rgb(${far.rgb}) (${far.d.toFixed(2)} from the closest block colour)` : 'palette colours'}: share ${(w.share * 100).toFixed(0)} %, warning ${w.shown ? '"' + w.text.slice(0, 90) + '…"' : 'none'}`);
+      if (w.shown !== expectWarn) issue(`${expectWarn ? 'no' : 'a'} colour warning for a picture ${expectWarn ? `in rgb(${far.rgb}), far from every block colour` : 'made of the block colours only'} (share ${(w.share * 100).toFixed(0)} %)`);
+      await checkCode(await pixelExpect());
+    }
+    await checkErrors();
+  }
   // option combinations
   step = 'pixel option combinations';
   for (const target of ['preview', 'game', 'upright']) for (const env of ['auto', 'Summer', 'Winter', 'Desert']) for (const dither of [false, true]) {
@@ -331,18 +355,171 @@ async function kmlTests() {
   }
 }
 
+// ── 3D models ──────────────────────────────────────────────────────────────
+/** Binary STL from triangles [[9 numbers], rgb | null] (VisCAM colours when any triangle has one). */
+function stlFile(name, tris) {
+  const buf = Buffer.alloc(84 + tris.length * 50);
+  buf.writeUInt32LE(tris.length, 80);
+  tris.forEach(([v, rgb], i) => {
+    const o = 84 + i * 50;
+    v.forEach((x, k) => buf.writeFloatLE(x, o + 12 + k * 4));
+    if (rgb) { const c = rgb.map(x => Math.round(x * 31 / 255)); buf.writeUInt16LE(0x8000 | c[0] << 10 | c[1] << 5 | c[2], o + 48); }
+  });
+  const f = path.join(S, name);
+  fs.writeFileSync(f, buf);
+  return f;
+}
+/** A box, each face its own colour (null: no colours). */
+function boxTris(size = [1, 1, 1], colours = null) {
+  const out = [];
+  for (let a = 0; a < 3; a++) for (const side of [0, 1]) {
+    const u = (a + 1) % 3, w = (a + 2) % 3, rgb = colours ? colours[a * 2 + side] : null;
+    const P = (pu, pw) => { const p = [0, 0, 0]; p[a] = side * size[a]; p[u] = pu * size[u]; p[w] = pw * size[w]; return p; };
+    out.push([[...P(0, 0), ...P(1, 0), ...P(1, 1)], rgb], [[...P(0, 0), ...P(1, 1), ...P(0, 1)], rgb]);
+  }
+  return out;
+}
+/** A UV sphere with about n triangles, coloured in latitude bands. */
+function sphereTris(n) {
+  const rings = Math.max(4, Math.round(Math.sqrt(n / 2))), segs = rings * 2 - 0, out = [];
+  const pt = (r, s) => { const th = Math.PI * r / rings, ph = 2 * Math.PI * s / segs; return [Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph)]; };
+  const bands = [[231, 213, 159], [45, 148, 173], [102, 41, 48], [54, 140, 85]];
+  for (let r = 0; r < rings; r++) for (let s = 0; s < segs; s++) {
+    const c = bands[Math.floor(r / rings * 4)];
+    out.push([[...pt(r, s), ...pt(r + 1, s), ...pt(r + 1, s + 1)], c], [[...pt(r, s), ...pt(r + 1, s + 1), ...pt(r, s + 1)], c]);
+  }
+  return out;
+}
+async function uploadModel(...files) {
+  tool.toolErrors.length = 0;
+  await tool.evaluate(() => { $('logBox').textContent = ''; });
+  await (await tool.$('#modelUpload')).uploadFile(...files);
+  await tool.waitForFunction(() => $('logBox').textContent !== '' && !/Reading/.test($('modelBadge').textContent), { timeout: 60000, polling: 100 }).catch(() => issue('no reaction to the file within 60 s'));
+}
+/** Wait for the blocks and the code; check the code against the voxel count. */
+async function modelSettled(label) {
+  const t0 = Date.now();
+  try {
+    await tool.waitForFunction(() => !modelState.workerBusy && !$('modelBadge').textContent.startsWith('Building'), { timeout: 60000, polling: 200 });
+  } catch { issue(`${label}: blocks not built within 60 s`); }
+  const ms = await settle(60000) + (Date.now() - t0);
+  const s = await tool.evaluate(() => ({ n: modelState.vox?.n ?? null, side: modelState.layout?.side, badge: $('modelBadge').textContent,
+    current: modelState.voxKey === JSON.stringify([modelState.layout?.R, modelState.layout?.side]), code: state.code.length }));
+  return { ...s, ms };
+}
+async function modelTests() {
+  await tool.evaluate(() => switchMode('model'));
+  const pal = [[54, 140, 85], [113, 59, 156], [231, 213, 159], [25, 29, 34], [45, 148, 173], [102, 41, 48]];
+  const box = stlFile('box.stl', boxTris([2, 1, 1.2], pal));
+
+  step = 'model box at extreme sizes';
+  await uploadModel(box);
+  for (const size of [1, 2, 4, 30, 120, 200]) {
+    await setVal('modelSizeValue', size, 'change');
+    const s = await modelSettled(`size ${size}`);
+    if (!s.current) issue(`size ${size}: the blocks do not match the settings`);
+    if (s.ms > 20000) issue(`size ${size} took ${(s.ms / 1000).toFixed(1)} s`);
+    const d = await checkCode({ parts: s.n + 1, starts: 1, noOverlap: true });
+    console.log(`    size ${size}: ${s.n} blocks, ${(s.ms / 1000).toFixed(1)} s, ${d?.decoded === true ? 'game decodes it' : 'not decoded'}`);
+    await checkErrors();
+  }
+
+  step = 'model too big for the voxel box';
+  await setVal('modelSizeValue', 400, 'change');
+  const big = await modelSettled('size 400');
+  if (!/Too big/.test(big.badge)) issue(`size 400 of a box: expected a "too big" message, got "${big.badge}" (${big.n} blocks)`);
+  await checkCode({ none: true });
+  await checkErrors();
+
+  step = 'model rapid turning and resizing';
+  for (let i = 0; i < 25; i++) {
+    await tool.evaluate(i => {
+      const r = () => Math.round(Math.random() * 360 - 180);
+      for (const id of ['modelSpin', 'modelPitch', 'modelRoll']) { $(id).value = r(); $(id).dispatchEvent(new Event('input')); }
+      if (i % 5 === 0) { $('modelSizeValue').value = 5 + Math.floor(Math.random() * 40); $('modelSizeValue').dispatchEvent(new Event('change')); }
+      if (i % 7 === 0) { $('modelUp').value = ['x', 'y', 'z'][i % 3]; $('modelUp').dispatchEvent(new Event('change')); }
+    }, i);
+    await sleep(40);
+  }
+  {
+    const s = await modelSettled('after churn');
+    if (!s.current) issue('after rapid turning the blocks do not match the last settings');
+    await checkCode({ parts: s.n + 1, starts: 1, noOverlap: true });
+    await checkErrors();
+  }
+
+  step = 'model big sphere (200k triangles) at 100 blocks';
+  await setVal('modelSizeValue', 30, 'change');
+  await uploadModel(stlFile('sphere.stl', sphereTris(200000)));
+  await tool.evaluate(() => { for (const id of ['modelSpin', 'modelPitch', 'modelRoll']) { $(id).value = 0; $(id).dispatchEvent(new Event('input')); } });
+  await setVal('modelSizeValue', 100, 'change');
+  {
+    const s = await modelSettled('sphere');
+    if (s.ms > 20000) issue(`sphere at 100 blocks took ${(s.ms / 1000).toFixed(1)} s`);
+    console.log(`    sphere: ${s.n} blocks, ${(s.ms / 1000).toFixed(1)} s`);
+    await checkCode({ parts: s.n + 1, starts: 1, noOverlap: true });
+    await checkErrors();
+  }
+
+  step = 'model hostile files';
+  const bad = {
+    'empty.stl': Buffer.alloc(0), 'garbage.stl': Buffer.from(Array.from({ length: 999 }, () => Math.random() * 256 | 0)),
+    'notzip.3mf': Buffer.from('this is not a zip'), 'nofaces.obj': Buffer.from('v 0 0 0\nv 1 0 0\n'),
+    'truncated.ply': Buffer.from('ply\nformat binary_little_endian 1.0\nelement vertex 100\nproperty float x\nproperty float y\nproperty float z\nelement face 50\nproperty list uchar int vertex_indices\nend_header\n\x00\x00'),
+    'nan.stl': Buffer.from('solid x\nfacet normal 0 0 0\nouter loop\nvertex nan 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid x\n'),
+    'notes.txt': Buffer.from('hello'),
+  };
+  const before = await tool.evaluate(() => modelState.mesh?.name);
+  for (const [name, data] of Object.entries(bad)) {
+    const f = path.join(S, name);
+    fs.writeFileSync(f, data);
+    consoleErrors.length = 0;
+    await uploadModel(f);
+    const r = await tool.evaluate(() => ({ msg: $('modelFileError').hidden ? '' : $('modelFileError').textContent, toast: $('toast').textContent, mesh: modelState.mesh?.name }));
+    console.log(`    ${name}: "${r.msg.slice(0, 140)}"`);
+    if (r.mesh !== before) issue(`${name}: the last good model was replaced (now ${r.mesh})`);
+    if (!r.msg) issue(`${name}: no message in the model panel`);
+    if (!r.msg.includes(name)) issue(`${name}: the message doesn't name the file: "${r.msg}"`);
+    if (/undefined|null|NaN|\bat\b.*:\d+|Error:/.test(r.msg)) issue(`${name}: unclear message "${r.msg}"`);
+    await checkErrors();
+  }
+
+  step = 'model colour warning';
+  await setVal('modelSizeValue', 12, 'change');
+  await uploadModel(stlFile('hard.stl', boxTris([1, 1, 1], Array(6).fill([255, 0, 255]))));
+  await modelSettled('hard colours');
+  if (await tool.evaluate(() => $('modelColorWarn').hidden)) issue('a magenta model gave no colour warning');
+  await uploadModel(box);
+  await modelSettled('palette colours');
+  if (!(await tool.evaluate(() => $('modelColorWarn').hidden))) issue('a model in block colours gave a colour warning');
+  await setVal('modelColours', 'one');
+  await modelSettled('one colour');
+  if (!(await tool.evaluate(() => $('modelColorWarn').hidden))) issue('one-colour mode still shows the colour warning');
+  await checkErrors();
+
+  step = 'model mode switching while building';
+  await setVal('modelSizeValue', 150, 'change');
+  await tool.evaluate(() => { switchMode('pixel'); switchMode('model'); switchMode('build'); switchMode('model'); });
+  {
+    const s = await modelSettled('mode switching');
+    if (!s.current) issue('after switching modes mid-build the blocks do not match');
+    await checkCode({ parts: s.n + 1, starts: 1 });
+    await checkErrors();
+  }
+}
+
 // ── Whole page ─────────────────────────────────────────────────────────────
 async function pageTests() {
   step = 'page mode/theme/resize churn';
   for (let i = 0; i < 30; i++) {
-    await tool.evaluate(i => { switchMode(['kml', 'build', 'pixel'][i % 3]); if (i % 4 === 0) $('themeBtn').click(); }, i);
+    await tool.evaluate(i => { switchMode(['kml', 'build', 'pixel', 'model'][i % 4]); if (i % 4 === 0) $('themeBtn').click(); }, i);
     if (i % 5 === 0) await tool.setViewport({ width: [1280, 390, 1024, 800, 1920][i % 5 === 0 ? (i / 5) % 5 : 0], height: [800, 844, 600, 600, 1080][(i / 5) % 5] });
   }
   await tool.setViewport({ width: 1280, height: 800 });
   await settle(60000);
   await checkErrors();
   step = 'page copy / download with and without code';
-  for (const m of ['kml', 'build', 'pixel']) {
+  for (const m of ['kml', 'build', 'pixel', 'model']) {
     await tool.evaluate(m => switchMode(m), m);
     await tool.evaluate(() => { try { copyCode(); } catch (e) { console.error('copy threw ' + e.message); } });
     await sleep(300);
@@ -350,7 +527,7 @@ async function pageTests() {
   }
 }
 
-const sections = { pixel: pixelTests, build: builderTests, kml: kmlTests, page: pageTests };
+const sections = { pixel: pixelTests, build: builderTests, kml: kmlTests, model: modelTests, page: pageTests };
 for (const [name, fn] of Object.entries(sections)) {
   if (only && !only.split(',').includes(name)) continue;
   console.log(`\n▶ ${name}`);

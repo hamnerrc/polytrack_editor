@@ -21,7 +21,7 @@ const toolState = tool => tool.evaluate(() => {
   const r = state.lastKML;
   return r && { blockPts: r.blockPts, start: r.lines.find(l => l.id === 92).points[0] };
 });
-/** Convert editor block coordinates to game world metres, using the decoded start part as the anchor. */
+/** Editor block coordinates → game world metres [x, z], with the decoded start part as the anchor. */
 function routeFromTool(ts, a) {
   const dx = a.startPart.x - ts.start.x, dz = a.startPart.z - ts.start.z;
   return ts.blockPts.map(p => [(p.bx + dx) * UNIT_M, (p.bz + dz) * UNIT_M]);
@@ -31,7 +31,7 @@ const sign = v => v > 0 ? 1 : v < 0 ? -1 : 0;
 /** KML scenario: generate from a path given in real-world metres [east, north]. */
 function kmlScenario(name, pathM, { fields = {}, elevation = null, expect = {} } = {}) {
   return {
-    name, driveOpts: { maxSpeed: 50, timeoutMs: 180000 },
+    name,
     async build(tool) {
       tool.elevation = elevation;
       await setFields(tool, { kmlInput: kml(pathM), kmlTrackName: name, useElevation: !!elevation, ...fields });
@@ -40,6 +40,7 @@ function kmlScenario(name, pathM, { fields = {}, elevation = null, expect = {} }
       this.pathM = pathM;
       return code;
     },
+    // the designed centre line, a hint for the bot (it plans its own line and speed)
     route(a) { return routeFromTool(this.ts, a); },
     check(a) {
       const fails = [];
@@ -73,7 +74,7 @@ function kmlScenario(name, pathM, { fields = {}, elevation = null, expect = {} }
  */
 function builderScenario(name, recipe, { fields = {}, random = null, expect = {}, extra = {} } = {}) {
   return {
-    name: 'builder ' + name, driveOpts: { maxSpeed: 50, timeoutMs: 240000 },
+    name: 'builder ' + name,
     async build(tool) {
       await tool.evaluate(() => switchMode('build'));
       await setFields(tool, { buildCpEvery: 0, ...fields, buildTrackName: this.name });
@@ -87,14 +88,9 @@ function builderScenario(name, recipe, { fields = {}, random = null, expect = {}
       }));
       return code;
     },
-    // the editor's start block is at (0, 0); the game shifts coordinates so the minimum is 0
-    route(a) {
-      const r = this.ts.path.map(p => [(p.x + a.startPart.x) * UNIT_M, (p.z + a.startPart.z) * UNIT_M]);
-      // allow for the whole track at a crawl (≈ 18 km/h) plus a margin
-      const len = r.reduce((n, p, i) => i ? n + Math.hypot(p[0] - r[i - 1][0], p[1] - r[i - 1][1]) : 0, 0);
-      this.driveOpts = { maxSpeed: 50, timeoutMs: 60000 + len / 5 * 1000 };
-      return r;
-    },
+    // the designed centre line, a hint for the bot (the editor's start block is at (0, 0); the game
+    // shifts coordinates so the minimum is 0)
+    route(a) { return this.ts.path.map(p => [(p.x + a.startPart.x) * UNIT_M, (p.z + a.startPart.z) * UNIT_M, (p.y + a.startPart.y) * UNIT_M]); },
     check(a) {
       const fails = [];
       if (this.ts.collisions) fails.push(`the editor reports ${this.ts.collisions} collisions for its own track (${this.ts.recipe.slice(0, 80)})`);
@@ -537,7 +533,116 @@ const scenarios = [
   kmlScenario('kml elevation: hill in the middle of a straight road', [[0, 0], [800, 0]],
     { elevation: e => 20 * Math.max(0, 1 - Math.abs(e - 400) / 200),
       expect: { 'byName.PlaneSlopeUpLong': v => v >= 2 } }),
+  modelScenario('3D model: colour STL box, front view from the spawn', { size: 12, colourStyle: 'viscam' }),
+  modelScenario('3D model: plain STL box spun 30 degrees, one colour', { size: 10, colourStyle: null, spin: 30, colour: 36 }),
 ];
+
+/**
+ * A box (2 × 1.2 × 1 file units, Z up like a 3D-printing file) with each face in a block colour, as a
+ * binary STL (VisCAM / SolidView colours, or none). Faces: +x green, -x purple, top sand, bottom
+ * black, front (towards the car, file -y) teal, back dark red.
+ */
+function boxSTL(colourStyle) {
+  const S = [2, 1, 1.2];   // file x, y, z (z up)
+  const faces = [[0, 1, [54, 140, 85]], [0, 0, [113, 59, 156]], [2, 1, [231, 213, 159]], [2, 0, [25, 29, 34]], [1, 0, [45, 148, 173]], [1, 1, [102, 41, 48]]];
+  const tris = [];
+  for (const [a, side, rgb] of faces) {
+    const u = (a + 1) % 3, w = (a + 2) % 3;
+    const P = (pu, pw) => { const p = [0, 0, 0]; p[a] = side * S[a]; p[u] = pu * S[u]; p[w] = pw * S[w]; return p; };
+    tris.push([...P(0, 0), ...P(1, 0), ...P(1, 1), rgb], [...P(0, 0), ...P(1, 1), ...P(0, 1), rgb]);
+  }
+  const buf = Buffer.alloc(84 + tris.length * 50);
+  buf.writeUInt32LE(tris.length, 80);
+  tris.forEach((t, i) => {
+    const o = 84 + i * 50;
+    for (let k = 0; k < 9; k++) buf.writeFloatLE(t[k], o + 12 + k * 4);
+    const c = t[9].map(v => Math.round(v * 31 / 255));
+    buf.writeUInt16LE(colourStyle === 'viscam' ? 0x8000 | c[0] << 10 | c[1] << 5 | c[2] : 0, o + 48);
+  });
+  return { buf, front: [45, 148, 173] };
+}
+
+/**
+ * 3D model scenario: a generated STL loaded through the editor's file input, built from blocks; the
+ * game must decode the same blocks in the same colours, and from the spawn the car must look at the
+ * model's front face: fully in view, in the front face's colour.
+ */
+function modelScenario(name, { size, colourStyle, spin = 0, colour = null }) {
+  return {
+    name, noDrive: true, skipReach: true,
+    async build(tool) {
+      await tool.evaluate(() => switchMode('model'));
+      const { buf, front } = boxSTL(colourStyle);
+      this.front = front;
+      const file = path.join(OUT, `model-box-${colourStyle || 'plain'}.stl`);
+      fs.writeFileSync(file, buf);
+      await (await tool.$('#modelUpload')).uploadFile(file);
+      await tool.waitForFunction(() => modelState.mesh && modelState.vox, { timeout: 60000 });
+      await setFields(tool, { modelSizeValue: size, modelEnv: 'Summer' });
+      if (spin) await tool.evaluate(s => { $('modelSpin').value = s; $('modelSpin').dispatchEvent(new Event('input')); }, spin);
+      if (colour) await tool.evaluate(c => { modelState.blockColour = c; renderModelColourPick(); finishModel(); }, colour);
+      // (rebuilt 150 ms after the last change, in a worker)
+      await tool.waitForFunction(s => modelState.vox && !modelState.pending && !modelState.workerBusy && modelState.layout.side === s
+        && modelState.voxKey === JSON.stringify([modelState.layout.R, modelState.layout.side]), { timeout: 60000, polling: 100 }, size);
+      const code = await generate(tool);
+      this.m = await tool.evaluate(() => {
+        const { vox, layout: L, colours: c } = modelState, counts = {};
+        c.palette.forEach((p, i) => { if (c.counts[i]) counts[p.color] = c.counts[i]; });
+        return { n: vox.n, counts, L: { nx: L.nx, ny: L.ny, nz: L.nz, ox: L.ox, oz: L.oz, D: L.D }, fromFile: $('modelColours').value === 'file',
+          info: $('modelInfo').textContent, warn: $('modelWarn').hidden ? '' : $('modelWarn').textContent };
+      });
+      return code;
+    },
+    check(a) {
+      const fails = [], m = this.m;
+      if (a.nParts !== m.n + 1) fails.push(`expected ${m.n} blocks + 1 start, got ${a.nParts} parts`);
+      const got = {};
+      for (const p of a.parts) if (p.id === 29) got[p.color] = (got[p.color] || 0) + 1;
+      if (JSON.stringify(Object.entries(got).sort()) !== JSON.stringify(Object.entries(m.counts).sort())) fails.push(`block colours in the game ${JSON.stringify(got)} ≠ editor ${JSON.stringify(m.counts)}`);
+      if (colourStyle && !m.fromFile) fails.push(`the file's colours were not used (${m.info})`);
+      if (!colourStyle && (Object.keys(got).length !== 1 || !got[colour])) fails.push(`expected only block colour ${colour}, got ${JSON.stringify(got)}`);
+      return fails;
+    },
+    async inGame(game, a, slug) {
+      const { L } = this.m;
+      await game.evaluate(() => { window.__pt.scenes.clear(); window.__pt.renders.clear(); });
+      await gameClick(game, 'Play', { wait: 3500 });
+      await game.bringToFront();
+      await sleep(300);
+      const { img, cam } = await cleanShot(game, path.join(OUT, `${slug}-spawn-view.png`));
+      // editor units → game metres: the decoded start part anchors the shift (the editor's start is at 0, 0, 0)
+      const W = (x, y, z) => project(cam, [(x + a.startPart.x) * UNIT_M, (y + a.startPart.y) * UNIT_M, (z + a.startPart.z) * UNIT_M]);
+      const x0 = L.ox, x1 = L.ox + 4 * L.nx, zf = L.oz + 4 * L.nz, top = L.ny;
+      const corners = [[x0, 0], [x1, 0], [x0, top], [x1, top]].map(([x, y]) => W(x, y, zf));
+      const xs = corners.map(c => c[0]), ys = corners.map(c => c[1]), fails = [];
+      if (Math.min(...xs) < 0 || Math.max(...xs) > cam.w || Math.min(...ys) < 0) fails.push(`model not fully in view: x ${Math.round(Math.min(...xs))}..${Math.round(Math.max(...xs))}, top ${Math.round(Math.min(...ys))} (screen ${cam.w}×${cam.h})`);
+      const fill = Math.max((Math.max(...xs) - Math.min(...xs)) / cam.w, (Math.max(...ys) - Math.min(...ys)) / (cam.h / 2));
+      if (fill < 0.45) fails.push(`model looks small from the spawn (fills ${Math.round(fill * 100)}% of the space above the horizon)`);
+      // the front face (inner 60 %, on a 5 × 5 grid): nearest block colour must be the face's
+      const pal = [[68, 80, 93], [171, 201, 236], [231, 213, 159], [25, 29, 34], [102, 41, 48], [161, 115, 76], [186, 200, 80], [54, 140, 85], [45, 148, 173], [41, 54, 132], [113, 59, 156], [61, 53, 43], [68, 128, 99], [155, 208, 255]];
+      const want = colourStyle ? this.front : pal[[1, 2, 3, 32, 33, 34, 35, 36, 37, 38, 39, 40].indexOf(colour)];
+      let ok = 0, n = 0;
+      const seen = [];
+      for (let u = 0; u < 5; u++) for (let v = 0; v < 5; v++) {
+        const x = x0 + (x1 - x0) * (0.2 + 0.15 * u), y = top * (0.2 + 0.15 * v);
+        // spun: sample the face that is turned towards the car less strictly (any point of the model)
+        const [sx, sy] = W(x, y, spin ? L.oz + 2 * L.nz : zf);
+        const rgb = samplePixels(img, sx, sy, 2).rgb;
+        // nearest block colour at any brightness (a face away from the sun is a darker shade of its colour)
+        const near = pal.reduce((b, p) => {
+          const k = Math.max(0.25, Math.min(1.3, p.reduce((s, c, i) => s + c * rgb[i], 0) / (p.reduce((s, c) => s + c * c, 0) || 1)));
+          const d = p.reduce((s, c, i) => s + (c * k - rgb[i]) ** 2, 0);
+          return d < b.d ? { d, p } : b;
+        }, { d: Infinity }).p;
+        n++; if (near.join() === want.join()) ok++;
+        if (seen.length < 4) seen.push(rgb.join(','));
+      }
+      const info = `${this.m.n} blocks, ${L.nx} × ${L.nz} × ${L.ny} layers, start ${L.D} units in front; front face spans x ${Math.round(Math.min(...xs))}..${Math.round(Math.max(...xs))}, y ${Math.round(Math.min(...ys))}..${Math.round(Math.max(...ys))} of ${cam.w}×${cam.h}; ${ok}/${n} samples in the face colour (e.g. ${seen.join(' | ')})`;
+      if (ok < n * 0.8) fails.push(`the model's front doesn't show its colour from the spawn (${info})`);
+      return { info, fails };
+    },
+  };
+}
 
 // ── Runner ─────────────────────────────────────────────────────────────────
 const filter = (process.argv[2] || '').toLowerCase();
@@ -551,7 +656,7 @@ for (const sc of scenarios.filter(s => s.name.toLowerCase().includes(filter))) {
   const tool = await openTool(browser);
   try {
     // The game refuses to import a second track with the same name, so every scenario gets its own
-    await setFields(tool, { kmlTrackName: sc.name, buildTrackName: sc.name, pixelTrackName: sc.name });
+    await setFields(tool, { kmlTrackName: sc.name, buildTrackName: sc.name, pixelTrackName: sc.name, modelTrackName: sc.name });
     const code = await sc.build(tool);
     await screenshot(tool, `${slug}-editor.png`);
     fs.writeFileSync(path.join(OUT, `${slug}.txt`), code);
@@ -588,9 +693,13 @@ for (const sc of scenarios.filter(s => s.name.toLowerCase().includes(filter))) {
         info += ' | ' + r.info; fails.push(...r.fails);
       }
       if (!sc.noDrive) {
-        const d = await drive(game, { route: sc.route?.(a), shot: `${slug}-game-drive.png`, ...(sc.driveOpts || {}) });
-        info += ` | drive: ${d.finished ? 'FINISHED in ' + d.time : 'did not finish'} (checkpoints ${d.checkpoints || '-'})`;
-        if (!d.finished) fails.push(`car could not finish the track in the game: ${d.reason} at ${d.lastPos} (checkpoints ${d.checkpoints || '-'})`);
+        const d = await drive(game, { route: sc.route?.(a), shot: `${slug}-game-drive.png`, log: m => console.log(m) });
+        info += ` | drive: ${d.finished ? 'FINISHED in ' + d.time : 'did not finish'} (checkpoints ${d.checkpoints || '-'}`
+          + `${d.resets ? `, ${d.resets} respawn(s)` : ''}); plan: ${d.plan ? `${d.plan.attempts} attempt(s), ${(d.plan.ms / 1000).toFixed(1)} s` : '-'}`
+          + `${d.sameAsSim ? '; same finish frame in the bot\'s copy of the physics' : ''}`
+          + `${d.inputDelayMs ? `; key presses reached the physics after ${d.inputDelayMs.median} ms (90% within ${d.inputDelayMs.p90} ms)` : ''}`;
+        if (!d.finished) fails.push(`car could not finish the track in the game: ${d.reason}${d.lastPos ? ' at ' + d.lastPos : ''} (checkpoints ${d.checkpoints || '-'})`);
+        if (d.finished && d.sameAsSim === false) fails.push(`the bot's copy of the physics disagrees with the game: ${d.simMismatch}`);
       }
     }
   } catch (e) {

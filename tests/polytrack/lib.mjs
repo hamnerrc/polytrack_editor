@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
+import { decodeCarState, createSim } from './sim.mjs';
+import { buildSurface, plan, makeController, replay, locate, followRoute } from './bot.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const OUT = path.join(HERE, 'out');
@@ -116,29 +118,57 @@ export function kml(pointsM) {
  */
 export async function openGame(browser, { settings } = {}) {
   const page = await browser.newPage();
-  await page.evaluateOnNewDocument(s => {
+  await page.evaluateOnNewDocument((s, decodeSrc) => {
     if (s) localStorage.setItem('polytrack_v5_prod_settings', JSON.stringify(Object.entries(s)));
     else localStorage.removeItem('polytrack_v5_prod_settings');
     // Keep the messages the game sends its physics worker (for the bot's own copy of the simulation,
     // sim.mjs): Init (all part meshes, sent at startup) and the latest CreateCar (track + terrain, on Play)
     window.__simMsgs = {};
+    // ...and read the player's car state the worker sends back on every physics frame (1 ms), with the
+    // keys it applied on that frame: the bot drives on this, and replays the keys to check its own copy
+    const decode = (0, eval)('(' + decodeSrc + ')');
+    // touching: on how many of the last 500 frames the car's body touched something (as the planner counts)
+    const bot = window.__bot = { carId: null, state: null, keys: new Uint8Array(1 << 21), frames: 0, touch: new Uint8Array(500), touching: 0 };
+    const listening = new WeakSet();
     const post = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (m, ...rest) {
+      if (!listening.has(this)) {
+        listening.add(this);
+        this.addEventListener('message', e => {
+          const d = e.data;
+          if (!d || d.messageType !== 10 || !d.carStateBuffers) return;   // UpdateResult
+          for (const b of d.carStateBuffers) {
+            const u = new Uint8Array(b);
+            if ((u[0] | u[1] << 8 | u[2] << 16 | u[3] << 24) !== bot.carId) continue;
+            const st = decode(u.subarray(4));
+            bot.state = st;
+            if (st.frames >= 1 && st.frames <= bot.keys.length) bot.keys[st.frames - 1] = st.keys;
+            const t = st.collisions > 0 ? 1 : 0, slot = st.frames % 500;
+            bot.touching += t - bot.touch[slot]; bot.touch[slot] = t;
+            bot.frames = Math.max(bot.frames, st.frames);
+          }
+        });
+      }
       if (m && typeof m === 'object') {
         // cloned now: the game may transfer the buffers to the worker, which empties them here
         if (Array.isArray(m.trackParts)) window.__simMsgs.init = structuredClone(m);
-        else if (typeof m.trackData === 'string' && m.mountainVertices && m.carRecording == null) window.__simMsgs.create = structuredClone(m);
+        else if (typeof m.trackData === 'string' && m.mountainVertices && m.carRecording == null) {
+          window.__simMsgs.create = structuredClone(m);
+          bot.carId = m.carId; bot.state = null; bot.frames = 0; bot.keys.fill(0); bot.touch.fill(0); bot.touching = 0;
+        }
       }
       return post.call(this, m, ...rest);
     };
-  }, settings || null);
+  }, settings || null, decodeCarState.toString());
   page.on('pageerror', e => console.log('  [game pageerror]', e.message));
   // Never talk to the game's server: test runs (and the bot) must not submit times to the public
   // leaderboards or create accounts. Importing and playing tracks works offline.
   const cdp = await page.target().createCDPSession();
   await cdp.send('Network.enable');
   await cdp.send('Network.setBlockedURLs', { urls: GAME_SERVERS });
-  await page.goto(GAME_URL, { waitUntil: 'networkidle2', timeout: 120000 });
+  // (one retry: loading the game occasionally stalls - seen once, the next try loaded in seconds)
+  await page.goto(GAME_URL, { waitUntil: 'networkidle2', timeout: 120000 })
+    .catch(e => { console.log('  (game did not load: ' + e.message + '; trying again)'); return page.goto(GAME_URL, { waitUntil: 'networkidle2', timeout: 120000 }); });
   const ok = await page.evaluate(() => {
     self.webpackChunk.push([[Symbol('probe')], {}, req => { window.__req = req; }]);
     const r = window.__req; if (!r) return 'no webpack require';
@@ -271,26 +301,6 @@ export async function importTrack(game, code) {
   if (!bs.includes('Play')) throw new Error('game UI rejected the import; visible buttons: ' + JSON.stringify(bs.slice(0, 6)));
 }
 
-async function carState(game) {
-  return game.evaluate(() => {
-    // Cars are groups of 4 wheel meshes; ghosts / stale cars sit at the origin, so take the live one
-    const all = [];
-    for (const s of window.__pt.scenes) s.traverse(o => { if (o.name === 'Wheel0') all.push(o.position); });
-    let wheels = [];
-    for (let i = 0; i + 4 <= all.length; i += 4) {
-      const g = all.slice(i, i + 4);
-      if (g.some(p => p.x !== 0 || p.y !== 0 || p.z !== 0)) wheels = g;
-    }
-    const ui = document.getElementById('ui').innerText.replace(/\s+/g, ' ');
-    const out = { ui, speed: +(ui.match(/(\d+)\s*km\/h/) || [0, 0])[1], cps: (ui.match(/(\d+)\/(\d+)/) || [''])[0], time: (ui.match(/Current (\d\d:\d\d\.\d{3})/) || [])[1] };
-    if (wheels.length === 4) {
-      const [f1, f2, r1, r2] = wheels;
-      out.pos = [(f1.x + f2.x + r1.x + r2.x) / 4, (f1.y + f2.y + r1.y + r2.y) / 4, (f1.z + f2.z + r1.z + r2.z) / 4];
-      out.fwd = [(f1.x + f2.x - r1.x - r2.x) / 2, (f1.z + f2.z - r1.z - r2.z) / 2];
-    }
-    return out;
-  });
-}
 
 /**
  * Play the imported track in the real game and drive it.
@@ -298,82 +308,104 @@ async function carState(game) {
  *        Without a route the car just holds the accelerator (straight tracks).
  * Resolves { finished, time, checkpoints, reason } - finished means the GAME registered a finish.
  */
-export async function drive(game, { route = null, timeoutMs = 90000, maxSpeed = 70, shot = null } = {}) {
+/**
+ * Drive the track that is loaded in the game (from its menu: presses Play) to the finish, with the
+ * physics-planning bot (bot.mjs): it plans a run in its own copy of the game's physics, then drives the
+ * real game with real key presses, steering by the car state the game's physics sends every frame.
+ * Afterwards it replays the keys the game applied in its copy: the finish frame must match exactly.
+ * → { finished, reason, time, checkpoints, lastPos, plan: { attempts, zones, ms, simTime }, resets, sameAsSim }
+ */
+export async function drive(game, { route = null, timeoutMs = null, shot = null, log = () => {} } = {}) {
   await game.evaluate(() => window.__pt.scenes.clear());   // forget scenes of previous tracks
-  // A small window keeps the (software-rendered) game at a usable frame rate while the autopilot drives
+  // A small window keeps the (software-rendered) game at a usable frame rate while the bot drives
   const fullView = game.viewport();
   await game.setViewport({ width: 400, height: 250 });
   await gameClick(game, 'Play', { wait: 2500 });
-  const keys = { ArrowUp: false, ArrowLeft: false, ArrowRight: false, ArrowDown: false };
-  const set = async (k, on) => { if (keys[k] !== on) { keys[k] = on; await (on ? game.keyboard.down(k) : game.keyboard.up(k)); } };
-  const t0 = Date.now();
-  let result = null, startY = null, last = null, movedAt = Date.now();
-  // Route as a polyline with cumulative length, so the car can be tracked by distance along it
-  const cum = [0];
-  if (route) for (let i = 1; i < route.length; i++) cum.push(cum[i - 1] + Math.hypot(route[i][0] - route[i - 1][0], route[i][1] - route[i - 1][1]));
-  const segAt = d => { let i = 0; while (i < cum.length - 2 && cum[i + 1] <= d) i++; return i; };
-  const pointAt = d => {
-    const i = segAt(d), L = cum[i + 1] - cum[i] || 1, t = Math.max(0, Math.min(1, (d - cum[i]) / L));
-    return [route[i][0] + (route[i + 1][0] - route[i][0]) * t, route[i][1] + (route[i + 1][1] - route[i][1]) * t];
-  };
-  const headingAt = d => { const i = segAt(d); return Math.atan2(route[i + 1][1] - route[i][1], route[i + 1][0] - route[i][0]); };
-  const turnBetween = (d1, d2) => { let a = headingAt(d2) - headingAt(d1); while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return Math.abs(a); };
-  let seg = 0, along = 0, bestAlong = 0, progressAt = Date.now(), slowSince = null, everMoved = false, recoveries = 0, trace = 0;
-  while (!result) {
-    const s = await carState(game); last = s;
-    if (/PERSONAL BEST|try again and improve/i.test(s.ui)) { result = { finished: true }; break; }
-    if (Date.now() - t0 > timeoutMs) { result = { finished: false, reason: 'timeout' }; break; }
-    if (!s.pos) { await sleep(100); continue; }
-    if (startY === null) startY = s.pos[1];
-    if (s.pos[1] < startY - 15) { result = { finished: false, reason: 'car fell off the track' }; break; }
-    if (s.speed > 3) { movedAt = Date.now(); everMoved = true; }
-    if (!route && Date.now() - movedAt > 12000) { result = { finished: false, reason: 'car is stuck' }; break; }
-    let steer = 0, target = maxSpeed, reverse = false;
-    if (route) {
-      // where on the route is the car? (search a short window ahead, so crossings / bridges do not confuse it)
-      let best = Infinity;
-      for (let j = seg; j < Math.min(seg + 12, route.length - 1); j++) {
-        const [ax, az] = route[j], [bx, bz] = route[j + 1], L2 = (bx - ax) ** 2 + (bz - az) ** 2 || 1;
-        const t = Math.max(0, Math.min(1, ((s.pos[0] - ax) * (bx - ax) + (s.pos[2] - az) * (bz - az)) / L2));
-        const d = Math.hypot(s.pos[0] - ax - (bx - ax) * t, s.pos[2] - az - (bz - az) * t);
-        if (d < best - 0.01) { best = d; seg = j; along = cum[j] + Math.sqrt(L2) * t; }
+  const result = {};
+  try {
+    // 1. plan in the simulation (the car waits at the start meanwhile)
+    const cap = await captureSim(game);
+    if (!cap.init || !cap.create) throw new Error('did not see the game set up its physics for this track');
+    const t0 = Date.now();
+    const sim = await botSim(cap.init);
+    const surf = buildSurface(sim, cap.init, cap.create);
+    if (route) followRoute(surf, route);
+    const planned = plan(sim, cap.create, surf, { log });
+    result.plan = { attempts: planned.attempts, zones: planned.zones.length, ms: Date.now() - t0, simTime: planned.finishFrames };
+    if (!planned.finished) return Object.assign(result, { finished: false, reason: 'no way to the finish found in the simulation: ' + planned.reason });
+    // 2. drive the real game with the same controller and the slow zones the plan needed
+    const ctl = makeController(surf, { zones: planned.zones });
+    const KEY = { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight' };
+    const held = { up: false, down: false, left: false, right: false };
+    const set = async (k, on) => { if (held[k] !== on) { held[k] = on; await (on ? game.keyboard.down(KEY[k]) : game.keyboard.up(KEY[k])); } };
+    const limit = timeoutMs ?? (60000 + planned.finishFrames * 3);
+    const tStart = Date.now();
+    let kAt = Date.now(), s = null, best = Infinity, bestK = -1, bestAt = Date.now(), offRoad = null, resets = 0, lastFrames = -1;
+    const sent = [];   // [physics frame when decided, keys]: to measure how late key presses reach the physics
+    for (;;) {
+      s = await game.evaluate(() => window.__bot.state && { ...window.__bot.state, touching: window.__bot.touching });
+      if (s?.finished) break;
+      if (Date.now() - tStart > limit) { result.reason = 'out of time'; break; }
+      if (!s) { await set('up', true); await sleep(20); continue; }
+      const c = ctl.decide(s), info = c.info;
+      const want = (c.up ? 1 : 0) | (c.right ? 2 : 0) | (c.down ? 4 : 0) | (c.left ? 8 : 0);
+      if (!sent.length || sent[sent.length - 1][1] !== want) sent.push([s.frames, want]);
+      for (const k of Object.keys(KEY)) await set(k, !!c[k]);
+      // progress, and recovery the way a player would: respawn at the last checkpoint (R)
+      if (info.k !== bestK) { bestK = info.k; best = Infinity; bestAt = Date.now(); kAt = Date.now(); }
+      if (!info.inGate && isFinite(info.dist) && (info.dist < best - 2 || Date.now() - kAt < 2000)) { best = info.dist; bestAt = Date.now(); }
+      const off = s.wheelsOnGround > 0 && locate(surf, s.position.x, s.position.y, s.position.z) < 0;
+      offRoad = off ? (offRoad ?? Date.now()) : null;
+      const why = offRoad && Date.now() - offRoad > 400 ? 'left the road' : Date.now() - bestAt > 8000 ? 'stuck'
+        : s.position.y < surf.minY - 8 ? 'fell' : s.touching > 250 ? 'caught on a barrier' : null;
+      if (why) {
+        if (++resets > 5) { result.reason = `${why} (after 5 respawns)`; break; }
+        log(`    real game: ${why} at ${[s.position.x, s.position.y, s.position.z].map(v => v.toFixed(0))} (${Math.round(s.speedKmh)} km/h, wheels on the ground ${s.wheelsOnGround}, touching ${s.touching}/500 frames), respawning (R) and slowing down there`);
+        ctl.zones.push({ x: s.position.x, z: s.position.z, r: 40, f: 0.6 });
+        for (const k of Object.keys(KEY)) await set(k, false);
+        await game.keyboard.press('KeyR'); await sleep(600);
+        best = Infinity; bestAt = Date.now(); offRoad = null;
+        await game.evaluate(() => { window.__bot.touch.fill(0); window.__bot.touching = 0; });
       }
-      if (along > bestAlong + 1) { bestAlong = along; progressAt = Date.now(); }
-      if (Date.now() - progressAt > 30000) { result = { finished: false, reason: `car is stuck (${recoveries} recovery attempts)` }; break; }
-      // aim at a point a little further along the route
-      const aim = pointAt(along + 6 + s.speed * 0.12);
-      const to = [aim[0] - s.pos[0], aim[1] - s.pos[2]];
-      const f = s.fwd, fl = Math.hypot(...f) || 1, tl = Math.hypot(...to) || 1;
-      const cross = (f[1] * to[0] - f[0] * to[1]) / (fl * tl);   // < 0: target is to the right
-      const dot = (f[0] * to[0] + f[1] * to[1]) / (fl * tl);
-      const err = Math.atan2(-cross, dot);                        // > 0: steer right
-      if (Math.abs(err) > 0.03) steer = err > 0 ? 1 : -1;
-      // slow down for bends ahead (more for tight ones) and when pointing the wrong way
-      if (turnBetween(along, along + 45) > 0.2) target = Math.min(target, 34);
-      if (turnBetween(along, along + 22) > 0.9) target = Math.min(target, 20);
-      if (Math.abs(err) > 0.35) target = Math.min(target, 22);
-      if (process.env.DRIVE_TRACE && (trace = (trace || 0) + 1) % 8 === 0) console.log(`    t=${((Date.now() - t0) / 1000).toFixed(1)} pos=${s.pos.map(v => v.toFixed(1))} fwd=${s.fwd.map(v => v.toFixed(2))} v=${s.speed.toFixed(1)} seg=${seg} along=${along.toFixed(1)}/${cum[cum.length - 1].toFixed(0)} off=${best.toFixed(1)} aim=${aim.map(v => v.toFixed(1))} err=${err.toFixed(2)} tgt=${target}`);
-      // pinned against a barrier: back off, steering the other way, then try again
-      if (everMoved && s.speed < 2) slowSince ??= Date.now(); else slowSince = null;
-      if (slowSince && Date.now() - slowSince > 1500) {
-        recoveries++;
-        await set('ArrowUp', false); await set('ArrowLeft', err > 0); await set('ArrowRight', err < 0); await set('ArrowDown', true);
-        await sleep(1300);
-        await set('ArrowDown', false); await set('ArrowLeft', false); await set('ArrowRight', false);
-        slowSince = null;
-        continue;
-      }
+      lastFrames = s.frames;
+      await sleep(15);
     }
-    await set('ArrowRight', steer > 0); await set('ArrowLeft', steer < 0);
-    await set('ArrowUp', s.speed < target); await set('ArrowDown', s.speed > target + 15);
-    await sleep(25);
+    for (const k of Object.keys(KEY)) await set(k, false);
+    result.resets = resets;
+    if (s?.finished) {
+      // the game's own finish screen
+      const ui = await game.waitForFunction(() => /PERSONAL BEST|try again and improve/i.test(document.getElementById('ui').innerText), { timeout: 8000, polling: 200 }).then(() => true).catch(() => false);
+      result.finished = ui;
+      if (!ui) result.reason = 'the physics reported the finish but the game showed no finish screen';
+      // 3. same physics? replay the keys the game applied, in the bot's copy
+      const keys = await game.evaluate(n => Array.from(window.__bot.keys.subarray(0, n)), s.finishFrames);
+      const r = replay(sim, cap.create, Uint8Array.from(keys));
+      // input delay: frames from deciding a change to the physics applying it
+      const lat = [];
+      for (const [f, want] of sent) { let g = f; while (g < keys.length && keys[g] !== want) g++; if (g < keys.length && g - f < 2000) lat.push(g - f); }
+      lat.sort((a, b) => a - b);
+      if (lat.length) result.inputDelayMs = { median: lat[lat.length >> 1], p90: lat[Math.floor(lat.length * 0.9)], max: lat[lat.length - 1], n: lat.length };
+      result.sameAsSim = r.finished && r.finishFrames === s.finishFrames;
+      if (!result.sameAsSim) result.simMismatch = `replaying the game's keys in the simulation: ${r.finished ? 'finished at frame ' + r.finishFrames : 'did not finish'}, the game finished at frame ${s.finishFrames}`;
+    } else result.finished = false;
+    result.frames = s?.finishFrames ?? s?.frames;
+    result.checkpoints = s ? `${s.nextCheckpointIndex}/${surf.cpOrders.length}` : '-';
+    if (s?.position) result.lastPos = [s.position.x, s.position.y, s.position.z].map(v => Math.round(v));
+  } finally {
+    const ui = await game.evaluate(() => document.getElementById('ui').innerText.replace(/\s+/g, ' ')).catch(() => '');
+    result.time = (ui.match(/(\d\d:\d\d\.\d{3})/) || [])[1];
+    await game.setViewport(fullView); await sleep(300);
+    if (shot) await game.screenshot({ path: path.join(OUT, shot) });
   }
-  for (const k of Object.keys(keys)) await set(k, false);
-  await game.setViewport(fullView); await sleep(300);
-  if (shot) await game.screenshot({ path: path.join(OUT, shot) });
-  result.time = last?.time; result.checkpoints = last?.cps;
-  if (last?.pos) result.lastPos = last.pos.map(v => Math.round(v));
   return result;
+}
+
+/** One copy of the game's physics per test process (set up from the game's Init message). */
+let botSimCache = null;
+async function botSim(init) {
+  const key = init.trackParts.length + ':' + JSON.stringify(init.carMassOffset);
+  if (botSimCache?.key !== key) botSimCache = { key, sim: await createSim(init) };
+  return botSimCache.sim;
 }
 
 /**

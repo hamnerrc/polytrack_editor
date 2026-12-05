@@ -92,6 +92,68 @@ function nearest(palette, rgb) {
   return { index: best, dist: bestD };
 }
 
+// ── Colours the blocks can't show well ─────────────
+// Warned about, never refused: the picture is still built from the closest colours.
+const HARD_COLOUR_DIST = 0.15;   // weighted OKLab distance (as in nearest): clearly a different colour
+const HARD_COLOUR_SHARE = 0.2;   // warn when at least this share of the picture is that far off
+
+/**
+ * Share of the samples whose colour is far from every palette colour, and the main such colours.
+ * each(fn) calls fn(r, g, b) for every sample (pictures: opaque pixels; models: shell voxels).
+ */
+function hardColourStats(each, palette) {
+  const cache = new Map(), groups = new Map();
+  let n = 0, bad = 0;
+  each((r, g, b) => {
+    const key = (r >> 3) << 10 | (g >> 3) << 5 | (b >> 3);
+    let m = cache.get(key);
+    if (!m) { m = nearest(palette, [r, g, b]); cache.set(key, m); }
+    n++;
+    if (Math.sqrt(m.dist) <= HARD_COLOUR_DIST) return;
+    bad++;
+    const gk = (r >> 5) << 6 | (g >> 5) << 3 | (b >> 5);   // similar colours together (8 levels per channel)
+    const gr = groups.get(gk) || { n: 0, r: 0, g: 0, b: 0 };
+    gr.n++; gr.r += r; gr.g += g; gr.b += b;
+    groups.set(gk, gr);
+  });
+  const top = [...groups.values()].sort((a, b) => b.n - a.n).slice(0, 3).map(gr => {
+    const rgb = [gr.r / gr.n, gr.g / gr.n, gr.b / gr.n].map(Math.round);
+    return { rgb, share: gr.n / n, closest: palette[nearest(palette, rgb).index].rgb };
+  });
+  return { share: n ? bad / n : 0, top };
+}
+
+/** hardColourStats over the opaque pixels of a picture (at most ~200k of them). */
+function hardColours(src, palette) {
+  const { w, h, data } = src, step = Math.max(1, Math.floor(w * h / 200000));
+  return hardColourStats(fn => {
+    for (let i = 0; i < w * h; i += step) if (data[i * 4 + 3] >= 128) fn(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]);
+  }, palette);
+}
+
+/**
+ * Show (or hide) the "colours the blocks can't show well" warning in el. what: "of the picture" etc.;
+ * intro replaces the opening "About N %"; extra is appended.
+ */
+function renderColourWarning(el, hc, what, { intro = null, extra = '' } = {}) {
+  if (!hc || hc.share < HARD_COLOUR_SHARE) { el.hidden = true; return; }
+  const sw = rgb => { const s = document.createElement('span'); s.className = 'swatch inline'; s.style.background = cssRgb(rgb); s.title = cssRgb(rgb); return s; };
+  const pct = Math.round(hc.share * 100);
+  el.replaceChildren(`${intro ? intro(pct) : `About ${pct} %`} ${what} is in colours PolyTrack's blocks can't show well: `,
+    ...hc.top.flatMap((t, i) => [i ? ', ' : '', sw(t.rgb), ' becomes ', sw(t.closest)]),
+    `. It is still built from the closest colours, but those parts won't look as good.` + extra);
+  el.hidden = false;
+}
+
+/** The warning under "Colours" when much of the picture is in colours the blocks can't show well. */
+function updateColorWarning() {
+  const preview = state.pixels?.target === 'preview';
+  renderColourWarning($('colorWarn'), state.pixels?.hardColours, 'of the picture', {
+    intro: preview ? pct => `The map preview has only 5 colours, so about ${pct} %` : null,
+    extra: $('pixelDither').checked || preview ? '' : ' Dithering can help: it mixes block colours.',
+  });
+}
+
 /**
  * Map an RGBA image onto a palette. sample > 1 only looks at every sample-th pixel (for scoring).
  * Returns { cells: Int16Array (palette index, -1 = transparent → no block), error: mean OKLab distance }.
@@ -227,6 +289,7 @@ function requantize() {
     aspect: target === 'upright' && style === 'rows' ? 0.25 : 1,   // pixel height / width
     background: target === 'preview' ? PREVIEW_COLORS.background : target === 'upright' ? UPRIGHT_SKY : groundRgb(best.env),
     used: [...counts].sort((a, b) => b[1] - a[1]).map(([index, count]) => ({ ...best.palette[index], count })),
+    hardColours: hardColours(src, best.palette),
   };
   if (target === 'preview') planPreview();
   scheduleCode('pixel', 0);
@@ -235,6 +298,7 @@ function requantize() {
   refreshPixelStats();
   drawPixelPreview();
   renderPixelLegend();
+  updateColorWarning();
 }
 
 /** Map-preview rank per pixel (0 empty, 1 base, 2 checkpoint, 3 start, 4 finish). */

@@ -449,6 +449,7 @@ details.sub[open] > summary { margin-bottom: .55rem; }
 .map-row { display: flex; align-items: center; gap: .55rem; padding: .32rem 0; font-size: 12.5px; }
 .map-row + .map-row { border-top: 1px solid var(--line); }
 .swatch { width: 16px; height: 16px; flex: 0 0 auto; border-radius: 4px; box-shadow: inset 0 0 0 1px rgba(127, 127, 127, .35); }
+.swatch.inline { display: inline-block; width: 12px; height: 12px; vertical-align: -1px; margin: 0 2px; }
 .map-row span { flex: 1; color: var(--text); }
 .legend-count { flex: 0 0 auto !important; color: var(--muted) !important; font-variant-numeric: tabular-nums; }
 
@@ -601,3 +602,15 @@ details.sub[open] > summary { margin-bottom: .55rem; }
   .upd-btn span { display: none; }
   .upd-btn { padding: 0 .55rem; }
 }
+
+/* ── 3D model ── */
+.model-canvas { position: relative; flex: 1 1 auto; min-height: 0; }
+.model-canvas > canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+.model-canvas > canvas:active { cursor: grabbing; }
+.pstat-r { margin-left: auto; justify-content: center; }
+.swatch-row { display: flex; flex-wrap: wrap; gap: .4rem; margin: .35rem 0 .2rem; }
+.swatch-pick { width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgba(127, 127, 127, .35); }
+.swatch-pick.on { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
+.swatch-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pstat-r .seg { min-width: 170px; }

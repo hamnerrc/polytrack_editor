@@ -18,6 +18,8 @@ preview matches it a moment later (no separate "Generate" step).
   At the same time a Lagrangian relaxation computes a **proven minimum**: no plan, by anyone, can use fewer parts. The editor shows it next to the plan, and stops early when the plan reaches it (proven optimal).
   Typically 5–7 pixels per part for flat-coloured pictures and 2–2.5 with dithering, instead of 1, within a few percent of the proven minimum
   (on the test pictures an exact ILP solver confirms the plans are within ~1–3 % of the true optimum).
+- **3D Model** — build a 3D model from blocks: STL (binary with VisCAM / SolidView or Materialise Magics colours, or plain), 3MF (colours and materials), OBJ (with its .mtl materials or vertex colours) or PLY (vertex or face colours). Set how many blocks long its longest side is and turn it however you like (which axis is up in the file, spin, tip, roll, or Shift + drag in the preview); the 3D preview shows the blocks as they will be built, on the ground with the start in front. The model is cut into voxels one block across and one unit high (a flat block's thickness, so heights get 4× the detail); a triangle / box overlap test catches every triangle, even thin parts, and a flood fill from outside keeps only the shell you can see (the inside and the underside on the ground cost no blocks). Every voxel takes the colour of the triangles in it, matched to the 12 block colours as the game shows them; models without colours are built in one colour you pick. The car starts on the ground in front of the model, facing it, far enough back that the model fills the view above the horizon.
+- In Pixel Art and 3D Model, when a large share of the picture or model is in colours the blocks can't show well, a warning names those colours and what they become (the track is still built).
 
 ## Project layout
 
@@ -38,6 +40,9 @@ js/preview-shapes.js Every map-preview pixel patch one part can paint (generated
 js/site-status.js "Next site update" indicator (reads status.json, which is re-published while work is in progress)
 js/pixel-cover.js Fewest-parts planner for map-preview pixel art (set cover, local search, exact small regions, lower-bound proof; runs in a Web Worker)
 js/pixel.js       Colour matching, dithering and pixel-art track generation
+js/model-files.js 3D model readers: STL, 3MF, OBJ + MTL, PLY (with their colours)
+js/model.js       3D model mode: voxeliser (Web Worker), colours, start placement, track code
+js/model-view.js  3D preview (WebGL): blocks or model, orbit / zoom, Shift + drag turns the model
 js/main.js        Startup wiring
 tools/site-status/   The site's "next update" forecast: set.py (set and publish), loop.sh (re-publish every 10 min)
 PLAN.md           Work plan: task list, what is in progress, how to resume after a crash
@@ -50,7 +55,7 @@ Scripts are plain (non-module) scripts loaded in order, so the page also works w
 `tests/polytrack/` drives the editor and the real PolyTrack game together in headless Chrome:
 every scenario is generated through the editor's UI, decoded by the game's own importer, checked
 against the game's own part footprints (overlaps, gaps, reachability, orientation) and then
-actually driven by an autopilot until the game registers a finish. Pixel art is compared pixel-for-pixel with the map preview the game draws, and photographed
+actually driven by a bot until the game registers a finish. Pixel art is compared pixel-for-pixel with the map preview the game draws, and photographed
 from above in the game for the in-game target, and from the car's spawn view for upright paintings (one with the game's fog turned off).
 
 ```
@@ -58,10 +63,30 @@ cd tests/polytrack
 npm install
 npm test                      # all scenarios (about 20 minutes - tracks are driven in real time)
 node run.mjs kml              # only scenarios whose name contains "kml"
+node model-unit.mjs           # 3D model readers and voxeliser, no browser (a few seconds)
 node calibrate-colors.mjs     # re-measure block colours and regenerate js/pixel-palette.js
 node calibrate-upright.mjs    # re-measure upright-painting colours for every sun angle; regenerate js/pixel-palette-upright.js
 node dump-parts.mjs           # re-read the game's block list; regenerate js/part-catalog.js and js/preview-shapes.js
 ```
+
+### The test-driving bot
+
+The bot plans with the game's own physics. `sim.mjs` runs the game's simulation worker and its WebAssembly
+physics engine in Node (downloaded from the game and kept in `out/sim-cache/`, patched in memory only),
+fed the same messages the game sends it (captured in the game page): deterministic and ~15x faster than
+real time. `bot.mjs` samples the track's real collision surfaces on a 1 m grid, finds the best line to the
+next checkpoint (Dijkstra, keeping away from edges), and drives with a controller built on measured car
+facts (the steering lock shrinks with speed, so the turning circle, not grip, limits cornering; crests are
+taken below √(g R)). It plans a finishing run in the simulation with random input delays, rewinding and
+slowing down wherever the car leaves the road, gets stuck, scrapes a barrier or turns back (and steering the line
+away from spots where it gets caught); a finish only counts once three more whole runs finish too, with the real
+game's timing (decisions every 15 ms, keys reaching the physics 5-45 ms later). The controller never cuts a bend
+across a post or an edge (it aims at a nearer point instead) and turns round on whichever side has room. Where the
+editor knows the designed route, the line follows it one way (open planes would otherwise allow running the track
+backwards through a checkpoint). Then it drives the real game with
+real key presses, steering by the car state the game's physics reports every millisecond. Afterwards the
+keys the game applied are replayed in the simulation: the finish frame must match exactly. Test browsers
+block the game's leaderboard server, so no test time is ever submitted.
 
 Screenshots, track codes and `results.json` are written to `tests/polytrack/out/`.
 Needs Google Chrome (set `CHROME_PATH` if it is not in the default location) and internet access to load the game.

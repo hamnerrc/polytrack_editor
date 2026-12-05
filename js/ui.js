@@ -165,6 +165,7 @@ const MODES = {
   kml:   { info: 'KML circuit · 1:1 real-world scale', labels: { A: 'KML points', B: 'Road blocks', C: 'Checkpoints', D: 'Length' } },
   build: { info: 'Track builder · pieces end to end', labels: { A: 'Pieces', B: 'Blocks', C: 'Length', D: 'Height range' } },
   pixel: { info: 'Pixel art · image to blocks',      labels: { A: 'Filled pixels', B: 'Colours', C: 'Environment', D: 'Shown in' } },
+  model: { info: '3D model · STL / 3MF / OBJ / PLY to blocks', labels: { A: 'Triangles', B: 'Blocks', C: 'Colours', D: 'Size (blocks)' } },
 };
 
 function switchMode(mode) {
@@ -177,6 +178,7 @@ function switchMode(mode) {
   $('kmlWrap').hidden = mode !== 'kml';
   $('buildWrap').hidden = mode !== 'build';
   showPixelView();
+  showModelView();
   $('topInfo').textContent = MODES[mode].info;
 
   // Reset per-mode stats so values from another mode never linger
@@ -185,6 +187,7 @@ function switchMode(mode) {
   if (mode === 'kml') { refreshKMLStats(); redrawKML(); }
   if (mode === 'build') { refreshBuildStats(); drawBuild(); }
   if (mode === 'pixel') { refreshPixelStats(); drawPixelPreview(); }
+  if (mode === 'model') refreshModelStats();
   scheduleCode(mode, 0);   // the output shows this mode's code
 }
 
@@ -199,4 +202,5 @@ function redrawCanvases() {
   redrawKML();
   drawPixelPreview();
   redrawBuild();
+  modelView.draw();
 }

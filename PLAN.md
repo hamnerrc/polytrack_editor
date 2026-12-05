@@ -88,23 +88,70 @@ The game's car physics is a deterministic WASM simulation in `simulation_worker.
       expose its car functions. Fed the game's own Init / CreateCar messages, captured in the game page
       (`captureSim` in lib.mjs, hook on `Worker.prototype.postMessage`). ~15k physics frames/s (15x real
       time) with the stress test sharing the CPU. Car state = the game's decoder (4-byte car id first).
-- [ ] Track geometry in world space: part mesh vertices rotated by the game's `io(rotation, axis)` and
-      moved by grid x `partSize`; checkpoint / finish detector boxes the same way.
-- [ ] Road-surface pathfinding: sample the upward-facing triangles on a 1 m grid (several levels for
-      bridges), connect neighbours (small height steps), Dijkstra from the next checkpoint / finish with a
-      cost that keeps away from edges (clearance). Gives a distance-to-go field and a path.
-- [ ] Offline planner (Node): a tracking controller (pure pursuit along the path, steering servo on the
-      state's `steering` value, speed profile) run in the sim; on a failure (fell, stuck, wrong way)
-      rewind to a snapshot ~1.5 s earlier and lower the speed limit there; repeat until it finishes.
-      Result: path + speed profile + recording.
-- [ ] Real game: the worker posts every frame's state (with the keys it applied) to the page, so the
-      page hook can read the exact car state; drive with the same tracking controller (keys via CDP,
-      small viewport). Check the controller first in the sim with random input delays (20-150 ms).
-      Determinism check: replay the real game's applied keys in Node, positions must match exactly.
-- [ ] Replace `drive()` in `tests/polytrack/lib.mjs`; full suite `npm test` passes, including the twisty
-      random tracks the old autopilot got stuck on.
+- [x] Track geometry (`bot.mjs buildSurface`): part meshes placed like the game (grid x partSize 5 m,
+      rotation `io(rotation, axis)`), upward faces sampled on a 1 m grid; neighbours linked when the step
+      is ≤ 0.45 m per m (road at y 0.21, barrier tops 0.65 m higher: not linked). Detectors: type 0
+      checkpoint, 1 finish (part-local boxes).
+- [x] Pathfinding (`distanceField`): Dijkstra from the next checkpoint / finish, edge-weighted (keeps 4 m
+      from edges). Lesson: distances in a Float32Array made it loop forever (rounding re-queues nodes).
+- [x] Controller (`makeController`), measured car facts: steering ramps 4.1/s; full lock depends on
+      speed (0.41 to 10 m/s, 0.2 at 20, 0.11 at 30, 0.05 at 50) - the car turns like a 2.9 m wheelbase
+      with no slip, so the turning circle (not grip) limits cornering; gravity 13.5 m/s² (crests:
+      v ≤ √(g R)); brakes ~70 m/s². There is drivable ground at y ≈ 0.15 around tracks: touching it
+      (or terrain) counts as leaving the road.
+- [x] Planner (`plan`): runs with random input delays 15-90 ms (real game: 13 ms median, 90 % ≤ 21 ms);
+      failures counted from the last progress / take-off; slow zones on the 2 s approach; rewinds by
+      replaying the key history from scratch (exact). A finish is confirmed by 2 whole re-drives with
+      other delays. All 10 captured tracks plan to the finish (most first attempt); clean replays match.
+- [x] Real game (`drive()` in lib.mjs): page hook reads the player's car state from the worker's per-frame
+      updates (`window.__bot`); same controller + zones; real keys; respawn (R) on failure, up to 5.
+      Afterwards replays the game's applied keys in the Node copy: same finish frame = same physics
+      (passed on "road: straight" and "random road track (seed 11, twisty)" - the old autopilot's
+      nemesis: finished 1:50.485, 3/3 checkpoints, no respawns).
+- [x] Hardening after the first builder run (15/16; random plane track failed, 3 respawns elsewhere):
+      the just-crossed checkpoint is a one-way closed gate (no line back through it; a car inside it gets
+      a line out); the line looks past the next checkpoint (brakes for a bend right after it); only road
+      connected to the start counts (no matching the car to barrier tops); road under posts / walls at
+      body height is removed; scraping a barrier for half a second is a failure (sim) or a respawn (game);
+      spots where the car gets caught raise the line's cost there (`avoid`); the editor's designed centre
+      line is a hint (`followRoute`: > 15 m off it costs more), which settles open-plane tracks where
+      the shortest legal line U-turns at a checkpoint. All 11 dev captures plan to the finish.
+- [x] Builder suite in the real game (2026-12-04): 16/16 pass, all with the same finish frame in the sim;
+      3 respawns ("caught on a barrier": twisty ×2, plane track ×1 at the post between two checkpoints).
+- [x] Second round: confirming re-drives use the real game's timing (decisions every 15 ms, 5-45 ms
+      delays) - this reproduced the real-game failures in the sim; corner cutting: if the straight line
+      to the aim point passes within 1.5 m of an edge / post, aim nearer; turning round: the side whose
+      turning circle is clear (decided once per turn); progress is not measured inside the gate just
+      crossed nor in the 2 s after a checkpoint (it registers while the car is still short of it); the
+      designed route is one-way (driving against it costs 10× per metre; route heights keep bridges
+      apart). All 11 dev captures plan, fewer attempts (plane track also without the route hint).
+- [x] Real game again (2026-12-04): builder 16/16, KML 7/7, all same finish frame; the plane track no
+      longer respawns. Twisty respawned 4× under the old real-game rule (1.5 s of contact, reset only
+      with 4 wheels down - a brush plus a crest set it off); the real game now uses the planner's rule
+      (touching on > 250 of the last 500 physics frames): twisty re-run finishes with no respawn.
+- [ ] Full `npm test` after the push.
+      Dev captures for the planner: out/sim-cache/<name>.json (scratch script capture2.mjs; plantest.mjs
+      + route.mjs, which lays out the recipe with js/track-pieces.js in a vm for the route hint).
 
-### 5. Coloured 3D models from STL files (queued, after task 4)
+### 5. Coloured 3D models from STL files (done; colouring options for plain STL reported to the user)
+- [x] New mode "3D Model" (js/model-files.js readers, js/model.js voxeliser + UI, js/model-view.js WebGL
+      preview). Readers: binary STL with VisCAM or Magics colours, ASCII STL, 3MF (basematerials,
+      colorgroup, components, production-extension paths, build transforms, zip64), OBJ (+ .mtl Kd,
+      vertex colours), PLY (ascii / binary, vertex or face colours). No colour → one block colour, picked.
+- [x] Voxels 1 block across × 1 unit high (flat Block 29, 12 colours; heights get 4× detail);
+      conservative triangle/box test; flood fill from outside (ground counts as solid) → only the
+      visible shell is built. Car starts on the ground in front, facing it, far enough back that the
+      model fills the upper half of the view. Up axis, spin / tip / roll (sliders, 90° buttons,
+      Shift + drag on the preview); preview shows blocks or the model; colour warning (task 6) reused.
+- [x] `node model-unit.mjs`: every reader on generated files + voxeliser checks (passes).
+- [x] Game test `node run.mjs "3D model"`: colour STL box seen from the spawn (front face in its colour,
+      25/25 samples), plain box spun 30° in the chosen colour. Fixes on the way: tracks from a model set
+      the sun in front of it, a little to the right (sun byte 62) so the front is lit; a block on an edge
+      takes the colour of one of its faces (heaviest colour group), not a mix of both.
+- [x] `node stress.mjs model`: sizes 1-200 decode in the game, 400 refused with a message, turning churn,
+      200k-triangle sphere, damaged files (message in the panel naming the file, last model kept), colour
+      warning, mode switching mid-build: 0 issues.
+- [ ] Next, if the user picks one: colouring for plain STL (see the options report, 2026-12-04).
 User (2026-12-04): the user loads an STL file (with colour if it has any; "otherwise we will have to figure
 something else out"), sets the length in blocks of the model's longest side, sees a 3D preview they can
 rotate however they want in the world, then gets the track code built from blocks in matching colours.
@@ -112,12 +159,22 @@ rotate however they want in the world, then gets the track code built from block
   set = has colour, 5 bits each RGB; Materialise Magics: "COLOR=" + "MATERIAL=" in the header, bit 15
   meaning reversed). ASCII STL has none. Without colour: to decide then (e.g. one colour the user picks,
   or colouring by height / by face direction); maybe also read colour formats (OBJ+MTL, PLY, 3MF).
+- User (2026-12-04), on colouring an STL without colour: it must work without manual checking; idea:
+  a photo of the real object (e.g. a star destroyer) + the STL, and some AI that "retextures" the model
+  into a 3MF-like coloured file, hard because the photo may not show exactly that model (needs semantic
+  understanding). User: "when that's all done let me know what are the options and if that's possible".
+  → Research and report the options (with feasibility) after tasks 4-6, before building colour guessing.
 - Voxelise the (rotated, scaled) mesh into blocks; surface shell vs solid fill to decide (parts count:
   keep the RAM rule in mind, ≤ 50k parts for in-game tests).
 - Colours: block colours as the game shows them (reuse the pixel-art palettes / measured colours).
 - Tests in the real game like the pixel-art ones (screenshots from known camera positions).
 
-### 6. Warn when much of a picture / model is in colours the game can't show well (queued)
+### 6. Warn when much of a picture / model is in colours the game can't show well (done)
+- [x] `hardColourStats` (pixel.js): share of samples farther than 0.15 (weighted OKLab, as `nearest`) from
+      every block colour; warn at ≥ 20 %, naming up to 3 such colours with swatches and what they become.
+      Pixel Art (+ dithering hint; map preview: "only 5 colours") and 3D Model use it.
+- [x] Check: `node stress.mjs pixel` (palette stripes: no warning; farthest colours: warning) and
+      `node stress.mjs model` (magenta box: warning; block colours / one colour: none): 0 issues.
 User (2026-12-04): if a large share of the pixel art (or STL model) is in a colour that the available
 block colours reproduce badly, tell the user it won't look as good; still let them build it.
 - Measure per pixel the colour error after matching (the editor already matches in a perceptual space);

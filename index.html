@@ -29,6 +29,10 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1" class="fill"/></svg>
       <span>Pixel Art</span>
     </button>
+    <button type="button" class="mode" id="tab-model" onclick="switchMode('model')">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
+      <span>3D Model</span>
+    </button>
   </nav>
   <div class="topbar-r">
     <div class="upd" id="upd" hidden>
@@ -285,6 +289,7 @@
     <label class="switch-row not-upright"><span>Empty space as a colour<small>Leave pixels that match the ground empty</small></span><input type="checkbox" class="switch" id="pixelUseGround" checked></label>
     <label class="switch-row"><span>Dithering<small>Blend colours with patterns (more blocks)</small></span><input type="checkbox" class="switch" id="pixelDither" checked></label>
     <p class="hint" id="pixelEnvInfo">Choose an image to see which colours it uses.</p>
+    <p class="hint warn-hint" id="colorWarn" role="status" hidden></p>
     <div class="legend" id="pixelLegend"></div>
   </section>
 
@@ -305,6 +310,76 @@
     <div class="grid2">
       <label class="field"><span>Track name</span><input type="text" id="pixelTrackName" value="Pixel Art" maxlength="50"></label>
       <label class="field"><span>Author</span><input type="text" id="pixelAuthor" value="Builder" maxlength="50"></label>
+    </div>
+  </section>
+</div>
+
+<!-- ──── 3D MODEL ──── -->
+<div id="sb-model" hidden>
+  <section class="sec">
+    <h2 class="sec-hd"><span class="sec-n">1</span>Your model</h2>
+    <div class="drop" id="modelDrop">
+      <input type="file" id="modelUpload" accept=".stl,.3mf,.obj,.mtl,.ply" multiple aria-label="3D model file">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
+      <div id="modelName"><b>Drop a 3D model</b> or click to choose</div>
+    </div>
+    <p class="hint" id="modelInfo">STL, 3MF, OBJ (choose its .mtl file with it) or PLY.</p>
+    <p class="hint warn-hint" id="modelFileError" role="alert" hidden></p>
+  </section>
+
+  <section class="sec">
+    <h2 class="sec-hd"><span class="sec-n">2</span>Size and position</h2>
+    <label class="slider"><span>Size</span><input type="range" id="modelSize" min="4" max="200" value="30"><input type="number" id="modelSizeValue" value="30" min="1" max="400" aria-label="Longest side in blocks"></label>
+    <p class="hint" id="modelSizeHint">Blocks along the model's longest side.</p>
+    <p class="hint warn-hint" id="modelWarn" role="status" hidden></p>
+    <label class="field up-field"><span>Up in the file</span>
+      <select id="modelUp" class="seg-src" aria-label="Which axis points up in the file">
+        <option value="z">Z (3D printing)</option>
+        <option value="y">Y</option>
+        <option value="x">X</option>
+      </select>
+    </label>
+    <label class="slider"><span>Spin</span><input type="range" id="modelSpin" min="-180" max="180" value="0" step="1"><output id="modelSpinVal"></output></label>
+    <label class="slider"><span>Tip</span><input type="range" id="modelPitch" min="-180" max="180" value="0" step="1"><output id="modelPitchVal"></output></label>
+    <label class="slider"><span>Roll</span><input type="range" id="modelRoll" min="-180" max="180" value="0" step="1"><output id="modelRollVal"></output></label>
+    <div class="btn-row">
+      <button type="button" class="btn btn-sm" id="modelSpinL" title="Spin 90° left">⟲ 90°</button>
+      <button type="button" class="btn btn-sm" id="modelSpinR" title="Spin 90° right">⟳ 90°</button>
+      <button type="button" class="btn btn-sm" id="modelTipF" title="Tip forward 90°">Tip 90°</button>
+      <button type="button" class="btn btn-sm" id="modelTipS" title="Roll onto its side 90°">Roll 90°</button>
+      <button type="button" class="btn btn-sm" id="modelTurnReset">Reset</button>
+    </div>
+    <p class="hint">Drag the preview to look around, scroll to zoom. Shift + drag turns the model itself.</p>
+  </section>
+
+  <section class="sec">
+    <h2 class="sec-hd"><span class="sec-n">3</span>Colours</h2>
+    <label class="field"><span>Environment</span>
+      <select id="modelEnv" class="seg-src">
+        <option value="Summer">Summer</option>
+        <option value="Winter">Winter</option>
+        <option value="Desert">Desert</option>
+      </select>
+    </label>
+    <label class="field"><span>Colours</span>
+      <select id="modelColours" class="seg-src" aria-label="Where the colours come from">
+        <option value="file">From the file</option>
+        <option value="one">One colour</option>
+      </select>
+    </label>
+    <div id="modelColourPick">
+      <p class="hint" id="modelColourPickLabel">Colour</p>
+      <div class="swatch-row" id="modelColourSwatches" role="group" aria-label="Block colour"></div>
+    </div>
+    <p class="hint warn-hint" id="modelColorWarn" role="status" hidden></p>
+    <div class="legend" id="modelLegend"></div>
+  </section>
+
+  <section class="sec">
+    <h2 class="sec-hd"><span class="sec-n">4</span>Track details</h2>
+    <div class="grid2">
+      <label class="field"><span>Track name</span><input type="text" id="modelTrackName" value="3D Model" maxlength="50"></label>
+      <label class="field"><span>Author</span><input type="text" id="modelAuthor" value="Builder" maxlength="50"></label>
     </div>
   </section>
 </div>
@@ -352,6 +427,31 @@
       </div>
       <div class="pix-canvas"><canvas id="previewCanvas"></canvas></div>
     </div>
+
+    <div class="view view-pixel" id="modelEmpty" hidden>
+      <div class="empty">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
+        <p><b>Choose a 3D model</b> (STL, 3MF, OBJ or PLY) to build it from blocks.</p>
+        <p class="hint">Colours come from the file when it has them, matched to what PolyTrack really shows.</p>
+      </div>
+    </div>
+
+    <div class="view view-pixel" id="modelWrap" hidden>
+      <div class="pix-stats">
+        <div class="pstat"><b id="modelCount">0</b><span>Blocks</span></div>
+        <div class="pstat"><b id="modelDims">-</b><span>Footprint in blocks, height in layers</span></div>
+        <div class="pstat pstat-r">
+          <select id="modelShow" class="seg-src" aria-label="Show">
+            <option value="blocks">Blocks</option>
+            <option value="mesh">Model</option>
+          </select>
+        </div>
+      </div>
+      <div class="model-canvas">
+        <canvas id="modelCanvas" aria-label="3D preview: drag to look around, scroll to zoom, Shift + drag to turn the model"></canvas>
+        <div class="badge" id="modelBadge"></div>
+      </div>
+    </div>
   </div>
 
   <!-- Result dock -->
@@ -389,6 +489,9 @@
 <script src="js/preview-shapes.js"></script>
 <script src="js/pixel-cover.js"></script>
 <script src="js/pixel.js"></script>
+<script src="js/model-files.js"></script>
+<script src="js/model-view.js"></script>
+<script src="js/model.js"></script>
 <script src="js/site-status.js"></script>
 <script src="js/main.js"></script>
 </body>

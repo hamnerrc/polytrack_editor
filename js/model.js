@@ -9,11 +9,13 @@
 // (flood fill from the edges of the box; the ground counts as solid). Each voxel takes the colour of
 // the triangles in it (for a textured triangle: the texture where the voxel lies on it, averaged over
 // about one voxel) and is matched to the block colours the game really shows.
+// "All shapes" (the default) builds from every part that takes the block colours - wedges, slopes,
+// curves, half and quarter blocks, beams - placed and turned to follow the model on the game's 5 m
+// grid (js/model-fit.js); "Blocks only" builds the voxels above from Blocks.
 
 const MODEL_BLOCK_ID = 29;          // "Block": 4 × 1 × 4 units, 12 colours
-const MODEL_MAX_SIDE = 400;         // blocks
-const MODEL_MAX_VOXELS = 48e6;      // the voxel box (1 byte each) - keeps memory sane
-const MODEL_PART_WARN = 100000;     // past this the game gets slow to load (and test machines with it)
+const MODEL_BIG_VOXELS = 48e6;      // the voxel box (1 byte each): past this, building gets slow (warned, not refused)
+const MODEL_FIT_MAX_CELLS = 150e6;  // the shape fitter's grid (1 byte per unit at the least): past this, Blocks only
 const MODEL_VIEW_FAR = 1950;        // the game draws up to 2000 units (10 km) from the camera
 // The sun: from in front of the model and a little to the right as the car sees it, so the front and one
 // side are lit (track byte = compass degrees / 2; the model's front faces +Z = 90°)
@@ -127,11 +129,11 @@ function makeModelVoxelLib() {
 
   /**
    * job: { tris, cols, has, uvs, tex, textures (with mips), R (3 × 3, row-major: file → world), s (blocks
-   * per file unit), off [x, y, z] (voxel units), nx, ny, nz }. Returns the outer shell: voxel positions,
-   * colours and visible faces.
+   * per file unit), off [x, y, z] (voxel units), nx, ny, nz, ky (voxels per block upwards: 4, or 1 for
+   * voxels 1 unit wide) }. Returns the outer shell: voxel positions, colours and visible faces.
    */
   function voxelize(job, progress = () => {}) {
-    const { tris, cols, has, uvs, tex, textures, R, s, off, nx, ny, nz } = job;
+    const { tris, cols, has, uvs, tex, textures, R, s, off, nx, ny, nz } = job, ky = job.ky ?? 4;
     const smp = new Float64Array(4), bary = new Float64Array(3);
     const gx = nx + 2, gy = ny + 1, gz = nz + 2;     // a free border all round (none below: the ground)
     const G = new Uint8Array(gx * gy * gz);          // 0 empty, 1 surface, 2 outside
@@ -148,7 +150,7 @@ function makeModelVoxelLib() {
       for (let c = 0; c < 3; c++) {
         const x = tris[t * 9 + c * 3], y = tris[t * 9 + c * 3 + 1], z = tris[t * 9 + c * 3 + 2];
         v[c * 3] = (R[0] * x + R[1] * y + R[2] * z) * s + off[0] + 1;
-        v[c * 3 + 1] = (R[3] * x + R[4] * y + R[5] * z) * s * 4 + off[1];
+        v[c * 3 + 1] = (R[3] * x + R[4] * y + R[5] * z) * s * ky + off[1];
         v[c * 3 + 2] = (R[6] * x + R[7] * y + R[8] * z) * s + off[2] + 1;
       }
       // voxels under the triangle's bounding box (a face exactly on the far side of the box still
@@ -160,7 +162,10 @@ function makeModelVoxelLib() {
       // area in voxel units (a tiny triangle counts for less than a big one crossing the voxel)
       const ax = v[3] - v[0], ay = v[4] - v[1], az = v[5] - v[2], bx = v[6] - v[0], by = v[7] - v[1], bz = v[8] - v[2];
       const cx = ay * bz - az * by, cy = az * bx - ax * bz, cz = ax * by - ay * bx, area2 = cx * cx + cy * cy + cz * cz;
-      const w = Math.max(1e-6, Math.min(1, Math.sqrt(area2) / 2));
+      // (a face lying on the ground can't be seen: it hardly counts towards the colour of the voxels it
+      // shares with the sides - else a model's bottom colour would run along the foot of every side)
+      const onGround = Math.max(v[1], v[4], v[7]) < 0.05;
+      const w = Math.max(1e-6, Math.min(1, Math.sqrt(area2) / 2)) * (onGround ? 1e-3 : 1);
       const coloured = has && has[t];
       // textured: the mip level whose texels are about one voxel across (a voxel face is 1 × 1 in voxel units)
       const TX = coloured && tex && tex[t] >= 0 ? textures[tex[t]] : null;
@@ -280,19 +285,57 @@ function prepareModelTextures(mesh) {
 }
 
 function modelWorkerMain() {
-  const lib = makeModelVoxelLib();
-  let mesh = null;
+  const lib = makeModelVoxelLib(), fitLib = makeModelFitLib(lib.triBox);
+  let mesh = null, shapes = null, quats = null;
+  const orientsByQ = {};
   onmessage = e => {
     const m = e.data;
     if (m.mesh) { mesh = m.mesh; return; }
+    if (m.shapes) { shapes = m.shapes; quats = m.quats; return; }
+    const progress = p => postMessage({ id: m.id, progress: p });
     try {
-      const out = lib.voxelize({ ...mesh, ...m.job }, p => postMessage({ id: m.id, progress: p }));
-      postMessage({ id: m.id, vox: out }, [out.ijk.buffer, out.rgb.buffer, out.share.buffer, out.faces.buffer]);
+      const job = { ...mesh, ...m.job };
+      if (!job.fit) {
+        const out = lib.voxelize(job, progress);
+        postMessage({ id: m.id, vox: out }, [out.ijk.buffer, out.rgb.buffer, out.share.buffer, out.faces.buffer]);
+        return;
+      }
+      // best fit: the colours from voxels one unit across, then the parts
+      const shell = lib.voxelize({ ...job, s: job.s * 4, ky: 1, off: [job.off[0] * 4, job.off[1], job.off[2] * 4], nx: job.nx * 4, nz: job.nz * 4 }, p => progress(0.2 * p));
+      const Q = fitLib.chooseQ(4 * job.nx + 8, job.ny + 4, 4 * job.nz + 8);
+      const orients = orientsByQ[Q] ??= fitLib.prepareShapes(shapes, quats, Q);
+      const r = fitLib.fit({ ...job, Q }, orients, shell, p => progress(0.2 + 0.8 * p));
+      const kinds = new Int32Array(orients.length * 3);
+      orients.forEach((o, i) => { kinds[i * 3] = o.id; kinds[i * 3 + 1] = o.rot; kinds[i * 3 + 2] = o.axis; });
+      postMessage({ id: m.id, vox: { fit: true, n: r.n, parts: r.parts, rgb: r.rgb, share: r.share, kinds, Q, covered: r.covered, wanted: r.wanted } },
+        [r.parts.buffer, r.rgb.buffer, r.share.buffer, kinds.buffer]);
     } catch (err) {
       postMessage({ id: m.id, error: String(err && err.message || err) });
     }
   };
 }
+
+/** The colourable parts' hitboxes (js/part-shapes.js) as triangles in metres, with their footprints. */
+let modelShapeList = null;
+function modelShapes() {
+  if (!modelShapeList) {
+    const tiles = new Map(PART_CATALOG.map(c => [c.id, c.t]));
+    modelShapeList = PART_SHAPES.map(p => {
+      const b = atob(p.tris), u = new Uint8Array(b.length);
+      for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+      const q = new Int16Array(u.buffer), tris = new Float32Array(q.length);
+      for (let i = 0; i < q.length; i++) tris[i] = q[i] / PART_SHAPE_STEP;
+      return { id: p.id, name: p.name, tris, tiles: tiles.get(p.id) };
+    });
+  }
+  return modelShapeList;
+}
+/** The shape fitter's grid, in unit cells (js/model-fit.js: 4 units of margin around the sides and above). */
+const modelFitCells = L => (4 * L.nx + 8) * (L.ny + 4) * (4 * L.nz + 8);
+/** Building from all shapes (the default; Blocks only past what the browser can hold) or from Blocks only. */
+const modelFitting = L => $('modelShapes').value !== 'blocks' && !!L && modelFitCells(L) <= MODEL_FIT_MAX_CELLS;
+/** What the current blocks were built for: turn, size and shapes. */
+const modelKey = L => JSON.stringify([L?.R, L?.side, modelFitting(L)]);
 
 // ── State ──────────────────────────────────────────
 const modelState = {
@@ -340,7 +383,7 @@ function modelLayout() {
     }
   }
   const ext = hi.map((h, a) => h - lo[a]), longest = Math.max(...ext) || 1;
-  const side = clamp(int('modelSizeValue', 30), 1, MODEL_MAX_SIDE);
+  const side = int('modelSizeValue', 30, 1);
   const s = side / longest;   // blocks per file unit
   const cells = [ext[0] * s, ext[1] * s * 4, ext[2] * s];
   const [nx, ny, nz] = cells.map(c => Math.max(1, Math.ceil(c - 1e-6)));
@@ -357,7 +400,7 @@ function modelLayout() {
 // ── Building the blocks ────────────────────────────
 function modelWorker() {
   if (!modelState.workerUrl) {
-    const src = `'use strict';\n${makeModelVoxelLib}\n(${modelWorkerMain})();\n`;
+    const src = `'use strict';\n${makeModelVoxelLib}\n${makeModelFitLib}\n(${modelWorkerMain})();\n`;
     modelState.workerUrl = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
   }
   if (!modelState.worker) {
@@ -366,6 +409,7 @@ function modelWorker() {
     const m = modelState.mesh;
     w.postMessage({ mesh: { tris: m.tris, cols: m.cols, has: m.has, uvs: m.uvs || null, tex: m.tex || null,
       textures: m.textures ? m.textures.map(t => t && { w: t.w, h: t.h, mips: t.mips, wrapS: t.wrapS, wrapT: t.wrapT, alpha: t.alpha, useTint: t.useTint }) : null } });
+    w.postMessage({ shapes: modelShapes(), quats: PART_QUATS });
     modelState.worker = w;
   }
   return modelState.worker;
@@ -385,13 +429,7 @@ function rebuildModel() {
   modelState.layout = L;
   modelView.setMeshTransform(L);
   updateModelHints();
-  if (L.voxels > MODEL_MAX_VOXELS) {
-    const maxSide = Math.floor(L.side * Math.cbrt(MODEL_MAX_VOXELS / L.voxels));
-    modelState.vox = null;
-    showModelError(`Too big to build: at ${L.side} blocks the model needs a ${L.nx} × ${L.ny} × ${L.nz} box. Up to about ${maxSide} blocks works for this model in this position.`);
-    return;
-  }
-  const key = JSON.stringify([L.R, L.side]);
+  const key = modelKey(L);
   if (key === modelState.voxKey && modelState.vox) { finishModel(); return; }
   if (modelState.workerBusy) stopModelWorker();
   const id = ++modelState.job;
@@ -399,7 +437,7 @@ function rebuildModel() {
   modelState.jobLayout = L;
   modelState.workerBusy = true;
   setModelBusy('Building the blocks…');
-  modelWorker().postMessage({ id, job: { R: L.R, s: L.s, off: L.off, nx: L.nx, ny: L.ny, nz: L.nz } });
+  modelWorker().postMessage({ id, job: { R: L.R, s: L.s, off: L.off, nx: L.nx, ny: L.ny, nz: L.nz, fit: modelFitting(L) } });
 }
 
 function onModelWorkerMessage(e) {
@@ -407,7 +445,7 @@ function onModelWorkerMessage(e) {
   if (m.id !== modelState.job) return;
   if (m.progress !== undefined) { setModelBusy(`Building the blocks… ${Math.round(m.progress * 100)} %`); return; }
   modelState.workerBusy = false;
-  if (m.error) { showModelError('Could not build the blocks: ' + m.error); return; }
+  if (m.error) { showModelError(/array length|allocat|memory/i.test(m.error) ? 'Too big for the browser\'s memory - try a smaller size.' : 'Could not build the blocks: ' + m.error); return; }
   modelState.vox = m.vox;
   modelState.voxKey = modelState.jobKey;
   modelState.voxLayout = modelState.jobLayout;
@@ -436,9 +474,10 @@ function finishModel() {
   }
   const counts = new Uint32Array(palette.length);
   for (let i = 0; i < vox.n; i++) counts[idx[i]]++;
-  modelState.colours = { palette, idx, counts, env };
+  modelState.colours = { palette, idx, counts, env, fit: !!vox.fit };
   modelState.hard = fromFile ? hardColourStats(fn => { const step = Math.max(1, Math.floor(vox.n / 200000)); for (let i = 0; i < vox.n; i += step) fn(mixed[i * 3], mixed[i * 3 + 1], mixed[i * 3 + 2]); }, palette) : null;
-  modelView.setBlocks(vox, palette, idx, L);
+  if (vox.fit) modelView.setParts(vox, modelShapes(), PART_QUATS, palette, idx, L);
+  else modelView.setBlocks(vox, palette, idx, L);
   modelView.setScene({ ground: PIXEL_PALETTE[env].find(p => p.id === null).rgb, L });
   setModelBusy('');
   refreshModelStats();
@@ -465,10 +504,11 @@ function refreshModelStats() {
   if (state.mode !== 'model') return;
   const m = modelState.mesh, v = modelState.vox, L = modelState.layout;
   setStat('A', m ? (m.tris.length / 9).toLocaleString() : '-');
-  setStat('B', v ? v.n.toLocaleString() : '-');
+  setStat('B', v ? v.n.toLocaleString() : '-', v?.fit ? 'Parts' : 'Blocks');
   setStat('C', v && modelState.colours ? String(modelState.colours.counts.filter(Boolean).length) : '-');
   setStat('D', L ? `${L.nx} × ${(L.ny / 4).toFixed(L.ny % 4 ? 2 : 0).replace(/\.?0+$/, '')} × ${L.nz}` : '-');
   $('modelCount').textContent = v ? v.n.toLocaleString() : '0';
+  $('modelCountLabel').textContent = v?.fit ? 'Parts' : 'Blocks';
   $('modelDims').textContent = L ? `${L.nx} × ${L.nz}, ${L.ny} layers` : '-';
 }
 
@@ -484,7 +524,7 @@ function renderModelLegend() {
     sw.className = 'swatch';
     sw.style.background = cssRgb(p.rgb);
     const label = document.createElement('span');
-    label.textContent = `Block · ID ${p.id}, colour ${p.color}`;
+    label.textContent = c.fit ? `Colour ${p.color}` : `Block · ID ${p.id}, colour ${p.color}`;
     const count = document.createElement('span');
     count.className = 'legend-count';
     count.textContent = c.counts[i].toLocaleString();
@@ -500,25 +540,25 @@ function updateModelHints() {
   const info = [];
   if (m) {
     info.push(`${m.name}: ${(m.tris.length / 9).toLocaleString()} triangles.`);
-    info.push(m.cols ? `Colours from the file (${m.colourInfo}).` : 'The file has no colours: the model is built in the colour picked below.');
+    info.push(m.cols ? `Colours from the file (${m.colourInfo}).` : 'No colours in the file: built in the colour below.');
     if (m.note) info.push(m.note);
   }
-  $('modelInfo').textContent = info.join(' ') || 'STL, 3MF, GLB / glTF, OBJ or PLY. Textures: choose the model together with its images (and .mtl / .bin), or a .zip, or drop its folder.';
+  $('modelInfo').textContent = info.join(' ') || 'STL, 3MF, GLB / glTF, OBJ or PLY. With textures: pick the images too, or a .zip, or drop the folder.';
   const fileOpt = $('modelColours').querySelector('option[value="file"]');
   fileOpt.disabled = !(m && m.cols);
   const fileBtn = $('modelColours').nextElementSibling?.querySelector('button');
   if (fileBtn) { fileBtn.disabled = fileOpt.disabled; fileBtn.title = fileOpt.disabled ? 'This file has no colours' : ''; }
   if (!(m && m.cols) && $('modelColours').value === 'file') { $('modelColours').value = 'one'; $('modelColours')._syncSeg?.(); }
   $('modelColourPick').hidden = !!(m && m.cols && $('modelColours').value === 'file' && m.has.every(Boolean));
-  $('modelColourPickLabel').textContent = m && m.cols && $('modelColours').value === 'file' ? 'Colour for the parts the file leaves uncoloured' : 'Colour';
+  $('modelColourPickLabel').textContent = m && m.cols && $('modelColours').value === 'file' ? 'Colour for uncoloured parts' : 'Colour';
   // size / view distance / part count
   const warn = [];
   if (L) {
-    $('modelSizeHint').textContent = `Longest side ${L.side} blocks: ${L.nx} × ${L.nz} blocks on the ground, ${L.ny} layers high (4 layers = 1 block). `
-      + `The car starts ${L.D} units (${(L.D * 5).toLocaleString()} m) in front of it, facing it; press / in the game for the spectator camera to fly around it.`;
-    if (L.far > MODEL_VIEW_FAR) warn.push(`The back of the model is ${L.far.toLocaleString()} units from the start, past the game's 2,000-unit view distance: fly closer with the spectator camera (/) to see all of it.`);
+    $('modelSizeHint').textContent = `${L.nx} × ${L.nz} blocks, ${L.ny} layers high (4 per block). The car starts ${L.D} units away, facing it.`;
+    if (L.voxels > MODEL_BIG_VOXELS || (v && v.n > BIG_TRACK_PARTS)) warn.push(BIG_WARNING);
+    if (L.far > MODEL_VIEW_FAR) warn.push('The back is past the view distance: fly closer with / to see it.');
+    if ($('modelShapes').value !== 'blocks' && !modelFitting(L)) warn.push('Too big to fit shapes: built from Blocks only.');
   }
-  if (v && v.n > MODEL_PART_WARN) warn.push(`${v.n.toLocaleString()} blocks: the game may take a long time to load this, or not manage it. A smaller size uses far fewer blocks.`);
   $('modelWarn').textContent = warn.join(' ');
   $('modelWarn').hidden = !warn.length;
   // colours the blocks can't show well
@@ -529,6 +569,19 @@ function updateModelHints() {
 function buildModelLines() {
   const v = modelState.vox, L = modelState.voxLayout, c = modelState.colours;
   if (!v || !L || !c || !v.n) return [];
+  if (v.fit) {
+    // one line per part, turn and colour; positions in units from the model box's corner
+    const groups = new Map();
+    for (let i = 0; i < v.n; i++) {
+      const k = v.parts[i * 4], color = c.palette[c.idx[i]].color, key = k * 64 + color;
+      let l = groups.get(key);
+      if (!l) groups.set(key, l = { id: v.kinds[k * 3], rot: v.kinds[k * 3 + 1], axis: v.kinds[k * 3 + 2], color, packed: [], unique: true });
+      l.packed.push(L.ox + v.parts[i * 4 + 1], v.parts[i * 4 + 2], L.oz + v.parts[i * 4 + 3]);
+    }
+    const out = [...groups.values()];
+    out.push({ id: BLOCK.START, rot: 0, points: [{ x: 0, y: 0, z: 0 }] });
+    return out;
+  }
   const lines = c.palette.map(p => ({ id: MODEL_BLOCK_ID, color: p.color, rot: 0, packed: null, n: 0, unique: true }));
   lines.forEach((l, i) => { l.packed = new Int32Array(c.counts[i] * 3); });
   for (let i = 0; i < v.n; i++) {
@@ -544,7 +597,7 @@ function buildModelLines() {
 
 async function generateModel() {
   if (!modelState.mesh) { showNoCode('Choose a 3D model to start'); return; }
-  if (modelState.pending || modelState.workerBusy || !modelState.vox || modelState.voxKey !== JSON.stringify([modelState.layout?.R, modelState.layout?.side])) {
+  if (modelState.pending || modelState.workerBusy || !modelState.vox || modelState.voxKey !== modelKey(modelState.layout)) {
     showNoCode($('modelBadge').textContent || 'Building the blocks…');
     return;
   }
@@ -654,25 +707,22 @@ function initModel() {
     readDroppedEntries(entries).then(chosen, err => toast('Could not read the folder: ' + err.message));
   });
   // size: slider and number box in step; rebuild shortly after the last change
-  const later = () => {
+  const later = (wait = 150) => {
     clearTimeout(modelState.voxTimer);
     if (!modelState.mesh) return;
     modelState.pending = true;   // the code is out of date from now on, not only once the rebuild starts
     setModelBusy('Building the blocks…');
-    modelState.voxTimer = setTimeout(rebuildModel, 150);
+    modelState.voxTimer = setTimeout(rebuildModel, wait);
   };
-  $('modelSize').addEventListener('input', () => { $('modelSizeValue').value = $('modelSize').value; later(); });
-  $('modelSizeValue').addEventListener('change', () => {
-    $('modelSizeValue').value = clamp(int('modelSizeValue', 30), 1, MODEL_MAX_SIDE);
-    $('modelSize').value = Math.min(+$('modelSize').max, $('modelSizeValue').value);
-    later();
-  });
+  // (while typing: rebuilt once the typing stops; Enter / leaving the box: shortly)
+  $('modelSizeValue').addEventListener('input', () => { if (modelState.mesh) { modelState.layout = modelLayout(); updateModelHints(); } later(600); });
+  $('modelSizeValue').addEventListener('change', () => { $('modelSizeValue').value = int('modelSizeValue', 30, 1); later(); });
   // turning: the preview follows at once (the model itself), the blocks shortly after
   for (const id of ['modelSpin', 'modelPitch', 'modelRoll']) {
-    bindRangeOutput(id, v => v + '°');
     $(id).addEventListener('input', () => { if (modelState.mesh) { modelState.layout = modelLayout(); modelView.setMeshTransform(modelState.layout); modelView.showMeshWhileBusy(); } later(); });
   }
   $('modelUp').addEventListener('change', later);
+  $('modelShapes').addEventListener('change', () => later(0));
   $('modelTurnReset').addEventListener('click', () => {
     for (const id of ['modelSpin', 'modelPitch', 'modelRoll']) { $(id).value = 0; $(id).dispatchEvent(new Event('input')); }
   });

@@ -124,7 +124,7 @@ async function pixelState() {
   return tool.evaluate(() => state.pixels && {
     w: state.pixels.w, h: state.pixels.h, target: state.pixels.target, parts: pixelPartCount(),
     filled: [...state.pixels.cells].filter(c => c >= 0 && state.pixels.palette[c].id !== null).length,
-    res: +$('resValue').value, slider: +$('resRange').value,
+    res: +$('resValue').value,
   });
 }
 /** Expected part count of the code for the current pixel state. */
@@ -170,16 +170,16 @@ async function pixelTests() {
       console.log(`  · ${step}: log "${msg}"`);
     }
   }
-  // rapid slider: many input events without waiting, then the final value must win
+  // rapid typing in the size box: many input events without waiting, then the final value must win
   for (const target of ['preview', 'game', 'upright']) {
-    step = `pixel ${target} rapid slider`;
+    step = `pixel ${target} rapid size typing`;
     await upload(imgs.noise);
     await setFields(tool, { pixelTarget: target, pixelOptimizeSec: 1 });
     await settle(60000);
-    await tool.evaluate(() => { const e = $('resRange'); for (let v = 8; v <= 300; v += 7) { e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); } e.value = 77; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); });
+    await tool.evaluate(() => { const e = $('resValue'); for (let v = 8; v <= 300; v += 7) { e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); } e.value = 77; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); });
     await settle(60000);
     const p = await pixelState();
-    if (Math.max(p.w, p.h) !== 77) issue(`after rapid slider moves the picture is ${p.w}×${p.h}, expected 77 on the long side`);
+    if (Math.max(p.w, p.h) !== 77) issue(`after rapid typing the picture is ${p.w}×${p.h}, expected 77 on the long side`);
     await checkCode(await pixelExpect());
     await checkErrors();
     // switch targets rapidly while the planner runs
@@ -195,13 +195,21 @@ async function pixelTests() {
   step = 'pixel size box';
   await upload(imgs.noise);
   await setFields(tool, { pixelTarget: 'game' });
-  for (const v of ['0', '-5', '99999', '', 'abc', '3.7', '1e3']) {
+  // (no upper limit any more: a big size is built, with a warning; past what a canvas can hold, a message)
+  for (const v of ['0', '-5', '', 'abc', '3.7', '1e3', '2100', '99999', '40']) {
+    if (v === '2100') await upload(imgs.wide);   // (big sizes on a thin picture: a big noise picture would be millions of parts)
+    if (v === '40') await upload(imgs.noise);
     await setVal('resValue', v, 'change');
-    await settle(60000);
+    await settle(120000);
     const p = await pixelState();
-    console.log(`  · size box "${v}" → box ${p.res}, slider ${p.slider}, picture ${p.w}×${p.h}`);
+    const warn = await tool.evaluate(() => $('resWarn').hidden ? '' : $('resWarn').textContent), log = await tool.evaluate(() => $('logBox').textContent);
+    console.log(`  · size box "${v}" → box ${p?.res ?? '-'}, picture ${p ? `${p.w}×${p.h}` : 'none'}; warning "${warn}"; log "${log.slice(0, 80)}"`);
+    if (v === '99999') { if (p || !/Too big for the browser/.test(log)) issue(`size 99999: expected the "too big for the browser" message, got picture ${p && p.w} and "${log}"`); continue; }
+    if (!p) { issue(`size box "${v}": no picture`); continue; }
     if (Math.max(p.w, p.h) !== p.res) issue(`size box "${v}": box says ${p.res} but the picture is ${p.w}×${p.h}`);
-    if (p.res < 4 || p.res > 2048 || !Number.isInteger(p.res)) issue(`size box "${v}" left an invalid size ${p.res}`);
+    if (p.res < 1 || !Number.isInteger(p.res)) issue(`size box "${v}" left an invalid size ${p.res}`);
+    if (p.res > 2048 && !/Big:/.test(warn)) issue(`size ${v}: no "big" warning`);
+    if (p.res <= 2048 && /Big:/.test(warn)) issue(`size ${p.res}: a "big" warning`);
     await checkCode(await pixelExpect());
   }
   await checkErrors();
@@ -211,8 +219,10 @@ async function pixelTests() {
     await setFields(tool, { pixelTarget: target, resValue: 24, offsetX: ox, offsetY: oy, offsetZ: oz });
     await settle(60000);
     const shown = await tool.evaluate(() => ['offsetX', 'offsetY', 'offsetZ'].map(id => $(id).value));
-    if (ox === 2e9 && shown.some(v => v !== '1000000')) issue(`offset 2e9 shows as ${shown}, expected the limit 1000000`);
-    await checkCode(await pixelExpect());
+    if (ox === 2e9) {   // no limit on the box: the code can't reach that far, and says so (no old code left to copy)
+      const r = await tool.evaluate(() => ({ log: $('logBox').textContent, code: state.code }));
+      if (shown.some(v => v !== '2000000000') || r.code || !/Too far apart/.test(r.log)) issue(`offset 2e9: box ${shown}, code ${r.code.length} chars, log "${r.log}"`);
+    } else await checkCode(await pixelExpect());
     await checkErrors();
   }
   await setFields(tool, { offsetX: 0, offsetY: 0, offsetZ: 0 });
@@ -351,7 +361,11 @@ async function kmlTests() {
     step = `kml road width ${rw} turn ${ta}`;
     await setFields(tool, { useElevation: false, roadWidth: rw, turnAngle: ta });
     await settle(60000);
-    await checkCode({ starts: 1 });
+    if (rw === 1e6) {   // no limit on the box: a road a million blocks wide is past what the browser holds - said plainly
+      const log = await tool.evaluate(() => $('logBox').textContent);
+      if (!/Too big for the browser/.test(log)) issue(`road width 1e6: expected "too big for the browser", log "${log}"`);
+      await checkCode({ none: true });
+    } else await checkCode({ starts: 1 });
     await checkErrors();
   }
 }
@@ -405,7 +419,7 @@ async function modelSettled(label) {
   } catch { issue(`${label}: blocks not built within 60 s`); }
   const ms = await settle(60000) + (Date.now() - t0);
   const s = await tool.evaluate(() => ({ n: modelState.vox?.n ?? null, side: modelState.layout?.side, badge: $('modelBadge').textContent,
-    current: modelState.voxKey === JSON.stringify([modelState.layout?.R, modelState.layout?.side]), code: state.code.length }));
+    current: modelState.voxKey === modelKey(modelState.layout), fit: !!modelState.vox?.fit, code: state.code.length }));
   return { ...s, ms };
 }
 async function modelTests() {
@@ -413,8 +427,21 @@ async function modelTests() {
   const pal = [[54, 140, 85], [113, 59, 156], [231, 213, 159], [25, 29, 34], [45, 148, 173], [102, 41, 48]];
   const box = stlFile('box.stl', boxTris([2, 1, 1.2], pal));
 
-  step = 'model box at extreme sizes';
+  // all shapes (the default): small to medium sizes, timed; then Blocks only for the rest
+  step = 'model box from all shapes';
   await uploadModel(box);
+  for (const size of [1, 2, 4, 12, 30]) {
+    await setVal('modelSizeValue', size, 'change');
+    const s = await modelSettled(`all shapes, size ${size}`);
+    if (!s.current || !s.fit) issue(`all shapes, size ${size}: not built from all shapes ("${s.badge}")`);
+    if (s.ms > 30000) issue(`all shapes, size ${size} took ${(s.ms / 1000).toFixed(1)} s`);
+    const d = await checkCode({ parts: s.n + 1, starts: 1 });
+    console.log(`    all shapes, size ${size}: ${s.n} parts, ${(s.ms / 1000).toFixed(1)} s, ${d?.decoded === true ? 'game decodes it' : 'not decoded'}`);
+    await checkErrors();
+  }
+  await setVal('modelShapes', 'blocks', 'change');
+
+  step = 'model box at extreme sizes';
   for (const size of [1, 2, 4, 30, 120, 200]) {
     await setVal('modelSizeValue', size, 'change');
     const s = await modelSettled(`size ${size}`);
@@ -425,12 +452,26 @@ async function modelTests() {
     await checkErrors();
   }
 
-  step = 'model too big for the voxel box';
+  // no size limit: a big model is built (with a warning); one past the browser's memory says so
+  step = 'model big size';
+  await setVal('modelShapes', 'fit', 'change');   // (too big to fit shapes: Blocks, with a note)
   await setVal('modelSizeValue', 400, 'change');
   const big = await modelSettled('size 400');
-  if (!/Too big/.test(big.badge)) issue(`size 400 of a box: expected a "too big" message, got "${big.badge}" (${big.n} blocks)`);
+  const bigWarn = await tool.evaluate(() => $('modelWarn').hidden ? '' : $('modelWarn').textContent);
+  console.log(`    size 400: ${big.n} blocks, ${(big.ms / 1000).toFixed(1)} s, warning "${bigWarn}"`);
+  if (!big.current || !big.n) issue(`size 400: not built ("${big.badge}")`);
+  if (!/Big:/.test(bigWarn)) issue(`size 400 (${big.n} blocks): no "big" warning`);
+  if (big.fit || !/Blocks only/.test(bigWarn)) issue(`size 400 with all shapes: expected Blocks only, with a note ("${bigWarn}")`);
+  await checkCode({ parts: big.n + 1, starts: 1 });
+  await checkErrors();
+  step = 'model past the browser memory';
+  await setVal('modelSizeValue', 6000, 'change');
+  const huge = await modelSettled('size 6000');
+  console.log(`    size 6000: "${huge.badge}"`);
+  if (!/Too big for the browser/.test(huge.badge)) issue(`size 6000: expected "too big for the browser's memory", got "${huge.badge}" (${huge.n} blocks)`);
   await checkCode({ none: true });
   await checkErrors();
+  await setVal('modelShapes', 'blocks', 'change');
 
   step = 'model rapid turning and resizing';
   for (let i = 0; i < 25; i++) {
@@ -461,6 +502,18 @@ async function modelTests() {
     await checkCode({ parts: s.n + 1, starts: 1, noOverlap: true });
     await checkErrors();
   }
+  step = 'model big sphere from all shapes at 30 blocks';
+  await setVal('modelSizeValue', 30, 'change');
+  await setVal('modelShapes', 'fit', 'change');
+  {
+    const s = await modelSettled('sphere, all shapes');
+    if (!s.fit) issue(`sphere, all shapes: not built from all shapes ("${s.badge}")`);
+    if (s.ms > 45000) issue(`sphere from all shapes at 30 blocks took ${(s.ms / 1000).toFixed(1)} s`);
+    console.log(`    sphere, all shapes: ${s.n} parts, ${(s.ms / 1000).toFixed(1)} s`);
+    await checkCode({ parts: s.n + 1, starts: 1 });
+    await checkErrors();
+  }
+  await setVal('modelShapes', 'blocks', 'change');
 
   step = 'model hostile files';
   const bad = {
@@ -561,7 +614,7 @@ async function modelTests() {
     await uploadModel(...write(Object.fromEntries(Object.entries(sep).map(([n, b]) => ['badimg/' + n, b]))));
     const r = await tool.evaluate(() => ({ info: $('modelInfo').textContent, mesh: modelState.mesh?.name }));
     console.log(`    damaged texture image: "${r.info.slice(0, 160)}"`);
-    if (r.mesh !== 'sep.gltf' || !/Could not read the texture image atlas\.png/.test(r.info)) issue(`damaged texture image: "${r.info}" (model ${r.mesh})`);
+    if (r.mesh !== 'sep.gltf' || !/read texture atlas\.png/.test(r.info)) issue(`damaged texture image: "${r.info}" (model ${r.mesh})`);
     await checkErrors();
     await uploadModel(box);
     await modelSettled('back to the box');

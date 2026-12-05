@@ -210,7 +210,7 @@ checkTextured('3MF with a texture (texture2dgroup)', await read(threeMFBox(box))
   const badImg = gltfBox(box, { format: 'gltf' });
   badImg['atlas.png'] = Buffer.from('not an image');
   const bi = await read(badImg);
-  check(!bi.error && /Could not read the texture image atlas\.png/.test(bi.note || ''), `damaged texture image: model still loads, a note says so ("${bi.note}")`);
+  check(!bi.error && /read texture atlas\.png/.test(bi.note || ''), `damaged texture image: model still loads, a note says so ("${bi.note}")`);
 }
 {
   // node transforms: parent moves (+100 x) and doubles; child turns 90° about the vertical

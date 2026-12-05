@@ -499,7 +499,7 @@ async function generateKML() {
   if (stray.dropped.length) {
     coords = stray.coords;
     const fmt = d => `${d.lat.toFixed(4)}, ${d.lon.toFixed(4)} (${d.km.toLocaleString()} km away)`;
-    warnings.push(`Left out ${stray.dropped.length === 1 ? 'a stray point' : stray.dropped.length + ' stray points'} far from the rest of the path: `
+    warnings.push(`Left out ${stray.dropped.length === 1 ? 'a stray point' : stray.dropped.length + ' stray points'} far from the path: `
       + stray.dropped.slice(0, 3).map(fmt).join('; ') + (stray.dropped.length > 3 ? '; …' : '') + '.');
   }
   let dist = 0;
@@ -527,16 +527,13 @@ async function generateKML() {
     ox: int('originX', 0),
     oy: int('originY', 0),
     oz: int('originZ', 0),
-    roadWidth: int('roadWidth', 1, 1, 10),
-    turnAngle: clamp(num('turnAngle', 30), 5, 90),
+    roadWidth: int('roadWidth', 1, 1),
+    turnAngle: Math.max(0, num('turnAngle', 30)),
     useElevation,
   });
   result.stats = { points: coords.length, roadBlocks: result.roadBlocks, checkpoints: result.cps.length, dLabel, dValue };
   const parts = result.lines.reduce((n, l) => n + (l.packed ? l.packed.length / 3 : l.points.length), 0);
-  if (parts > KML_BIG_BLOCKS) {
-    warnings.push(`This path is ${Math.round(dist / 1000).toLocaleString()} km long: ${parts.toLocaleString()} blocks at real-world scale. `
-      + `The game may take minutes to load a track this big, or not manage it at all. Is every point in the right place?`);
-  }
+  if (parts > KML_BIG_BLOCKS) warnings.push(`${Math.round(dist / 1000).toLocaleString()} km: ${parts.toLocaleString()} blocks, may load slowly or never. Are all points right?`);
   warn.textContent = warnings.join(' ');
   warn.hidden = !warnings.length;
   state.lastKML = result;

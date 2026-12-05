@@ -139,9 +139,8 @@ function renderColourWarning(el, hc, what, { intro = null, extra = '' } = {}) {
   if (!hc || hc.share < HARD_COLOUR_SHARE) { el.hidden = true; return; }
   const sw = rgb => { const s = document.createElement('span'); s.className = 'swatch inline'; s.style.background = cssRgb(rgb); s.title = cssRgb(rgb); return s; };
   const pct = Math.round(hc.share * 100);
-  el.replaceChildren(`${intro ? intro(pct) : `About ${pct} %`} ${what} is in colours PolyTrack's blocks can't show well: `,
-    ...hc.top.flatMap((t, i) => [i ? ', ' : '', sw(t.rgb), ' becomes ', sw(t.closest)]),
-    `. It is still built from the closest colours, but those parts won't look as good.` + extra);
+  el.replaceChildren(`${intro ? intro(pct) : `${pct} %`} ${what} has colours the blocks can't match: `,
+    ...hc.top.flatMap((t, i) => [i ? ', ' : '', sw(t.rgb), ' → ', sw(t.closest)]), '.' + extra);
   el.hidden = false;
 }
 
@@ -149,8 +148,8 @@ function renderColourWarning(el, hc, what, { intro = null, extra = '' } = {}) {
 function updateColorWarning() {
   const preview = state.pixels?.target === 'preview';
   renderColourWarning($('colorWarn'), state.pixels?.hardColours, 'of the picture', {
-    intro: preview ? pct => `The map preview has only 5 colours, so about ${pct} %` : null,
-    extra: $('pixelDither').checked || preview ? '' : ' Dithering can help: it mixes block colours.',
+    intro: preview ? pct => `Map previews have 5 colours: ${pct} %` : null,
+    extra: $('pixelDither').checked || preview ? '' : ' Dithering can help.',
   });
 }
 
@@ -208,10 +207,14 @@ function downsample(img, res, keepAspect, rowsPerPixel = 1) {
     if (img.width >= img.height) th = Math.round(img.height * (res / img.width));
     else tw = Math.round(img.width * (res / img.height));
   }
-  tw = clamp(tw, 1, pixelMaxRes()); th = clamp(th, 1, pixelMaxRes()) * rowsPerPixel;   // fine rows: 4 per square
+  tw = Math.max(1, tw); th = Math.max(1, th) * rowsPerPixel;   // fine rows: 4 per square
   const off = document.createElement('canvas');
   off.width = tw; off.height = th;
   const oc = off.getContext('2d', { willReadFrequently: true });
+  // past what the browser can hold, a canvas silently stays empty: check its far corner can be drawn on
+  oc.fillStyle = '#fff'; oc.fillRect(tw - 1, th - 1, 1, 1);
+  if (off.width !== tw || off.height !== th || oc.getImageData(tw - 1, th - 1, 1, 1).data[3] !== 255) throw new Error(`canvas ${tw} × ${th} too big`);
+  oc.clearRect(tw - 1, th - 1, 1, 1);
   oc.imageSmoothingEnabled = true;
   oc.imageSmoothingQuality = 'high';
   oc.drawImage(img, 0, 0, tw, th);
@@ -230,7 +233,7 @@ function processUpload() {
     state.pixelImageName = file.name;
     showTargetOptions();   // the map-preview size limit depends on the image's shape
     resampleImage();
-    toast(`${state.pixels.w} × ${state.pixels.h} blocks, ${state.pixels.used.length} colours`);
+    if (state.pixels) toast(`${state.pixels.w} × ${state.pixels.h} blocks, ${state.pixels.used.length} colours`);
   };
   img.onerror = () => {
     URL.revokeObjectURL(url);
@@ -248,7 +251,17 @@ function processUpload() {
 /** Downsample the loaded image to the chosen size and colour-match it. */
 function resampleImage() {
   if (!state.pixelImage) return;
-  state.pixelSource = downsample(state.pixelImage, int('resValue', 64, 4, pixelMaxRes()), $('preserveAspect').checked, uprightRows() ? 4 : 1);
+  try {
+    state.pixelSource = downsample(state.pixelImage, int('resValue', 64, 1), $('preserveAspect').checked, uprightRows() ? 4 : 1);
+    state.pixelError = null;
+  } catch (e) {   // past what a browser canvas can hold (about 16,000 - 32,000 pixels a side)
+    state.pixelSource = state.pixels = null;
+    state.pixelError = 'Too big for the browser to process - try a smaller size.';
+    $('previewCanvas').width = 0;
+    showNoCode(state.pixelError);
+    dbg('Resample: ' + e.message, 'err');
+    return;
+  }
   state.pixelSource.rowsPerPixel = uprightRows() ? 4 : 1;
   requantize();
 }
@@ -475,9 +488,10 @@ function fitPixelPreview() {
  * simplification - every block is there to see - so in-game pictures go up to 2048 (fine rows: 512
  * squares wide, i.e. up to 2048 rows). The map preview is limited by what the game can show (below).
  */
-const PIXEL_MAX_RES = { preview: 1024, game: 2048, upright: 2048, uprightRows: 512 };
+// Past these sizes building gets slow and the game may never load the track (warned, not refused)
+const PIXEL_BIG_RES = { preview: 1024, game: 2048, upright: 2048, uprightRows: 512 };
 const uprightRows = () => $('pixelTarget').value === 'upright' && $('uprightStyle').value === 'rows';
-const pixelMaxRes = () => PIXEL_MAX_RES[uprightRows() ? 'uprightRows' : $('pixelTarget').value] || 256;
+const pixelBigRes = () => PIXEL_BIG_RES[uprightRows() ? 'uprightRows' : $('pixelTarget').value] || 256;
 
 /**
  * The game shows a track's map preview on its track page in a box of at most 310 × 210 points
@@ -500,38 +514,26 @@ function previewUsefulRes() {
     : Math.min(bh, Math.floor(bw * img.height / img.width));
 }
 
-/** Show the options of the chosen target and apply its size limit; true if the size had to shrink. */
+/** Show the options of the chosen target (and its size warnings). */
 function showTargetOptions() {
-  const target = $('pixelTarget').value, max = pixelMaxRes();
+  const target = $('pixelTarget').value;
   for (const el of document.querySelectorAll('.only-preview')) el.hidden = target !== 'preview';
   for (const el of document.querySelectorAll('.only-upright')) el.hidden = target !== 'upright';
   for (const el of document.querySelectorAll('.not-upright')) el.hidden = target === 'upright';
   for (const el of document.querySelectorAll('.only-game')) el.hidden = target !== 'game';
-  $('resRange').max = max; $('resValue').max = max;
-  // mark the sizes where a warning starts on the slider (map preview: what the game can show;
-  // upright: where fog has to be turned off, and the game's view distance)
-  const ticks = $('resTicks');
-  ticks.replaceChildren(...(target === 'preview' ? [previewUsefulRes()] : target === 'upright' ? uprightLimits() : []).map(v => {
-    const o = document.createElement('option');
-    o.value = v;
-    return o;
-  }));
-  const shrank = +$('resValue').value > max;
-  if (shrank) $('resValue').value = $('resRange').value = max;
   updateResWarning();
-  return shrank;
 }
 
-/** Picture size (w × h pixel rows) the size slider gives for the loaded image. */
+/** Picture size (w × h pixel rows) the size box gives for the loaded image. */
 function pictureSize(res) {
   const img = state.pixelImage, keep = $('preserveAspect').checked;
   let w = res, h = res;
   if (img && keep) { if (img.width >= img.height) h = Math.max(1, Math.round(img.height * res / img.width)); else w = Math.max(1, Math.round(img.width * res / img.height)); }
   return { w, h: h * (uprightRows() ? 4 : 1) };
 }
-/** Largest size (slider value) whose upright picture's layout passes `ok`. */
+/** Largest size whose upright picture's layout passes `ok`. */
 function uprightResFor(ok) {
-  let lo = 4, hi = pixelMaxRes();
+  let lo = 1, hi = Math.max(pixelBigRes(), int('resValue', 64, 1));
   while (lo < hi) { const m = (lo + hi + 1) >> 1; const { w, h } = pictureSize(m); if (ok(uprightLayout(w, h, $('uprightStyle').value))) lo = m; else hi = m - 1; }
   return lo;
 }
@@ -541,32 +543,24 @@ function uprightResFor(ok) {
  */
 const uprightLimits = () => [uprightResFor(l => !l.fogOff), uprightResFor(l => !l.lookAround), uprightResFor(l => !l.tooBig)];
 
-/**
- * Warn (while the slider moves) when a bigger picture won't help: a map preview bigger than the game
- * can show, or an upright picture so big (so far away) that the game's fog washes it out.
- */
+/** Short warnings for the size: slow / may not load, past what the game shows, fog, view distance. */
 function updateResWarning() {
-  const warn = $('resWarn'), target = $('pixelTarget').value, res = int('resValue', 64);
+  const warn = $('resWarn'), target = $('pixelTarget').value, res = int('resValue', 64, 1);
   updateGameStartHint();
+  const out = [];
+  if (res > pixelBigRes()) out.push(BIG_WARNING);
   if (target === 'upright') {
-    const { w, h } = pictureSize(res), { D, fog, fogOff, lookAround, tooBig } = uprightLayout(w, h, $('uprightStyle').value);
-    const m = Math.round(D * UNIT_METRES).toLocaleString(), [clear, fits, drawn] = uprightLimits();
-    const view = (UPRIGHT_FOG.far * UNIT_METRES).toLocaleString();
-    warn.hidden = !fogOff;
-    warn.textContent = tooBig
-      ? `Too big to see: even from right in front of it, the corners of a picture this size are more than ${view} m away, past the game's view distance, so they are never drawn. Up to ${drawn} every part can be seen.`
-      : lookAround
-        ? `Past ${fits} the picture is bigger than the screen: it stands ${m} m away, as far as it can while even its farthest corner stays inside the game's ${view} m view distance. Players see the middle from the start and look around for the rest: in PolyTrack press / for the spectator camera, hold W for a second to move off the start block (it hides the bottom of the picture), then drag with the mouse to look around. Fog has to be off (Settings → Fog → Off). Works up to ${drawn}.`
-        : `Past ${clear}, players have to turn fog off: to fit the screen a bigger picture stands farther away (this one ${m} m), and with fog on it would be ${Math.round(fog * 100)}% fogged (pale blue). Colours are matched for fog off (in PolyTrack: Settings → Fog → Off). Up to ${fits} the whole picture fits the screen; up to ${drawn} if players look around.`;
-    return;
+    const { w, h } = pictureSize(res), { fogOff, lookAround, tooBig } = uprightLayout(w, h, $('uprightStyle').value);
+    const [, fits, drawn] = uprightLimits();
+    if (tooBig) out.push(`Corners past the game's view distance aren't drawn (all visible up to ${drawn}).`);
+    else if (lookAround) out.push(`Bigger than the screen: players look around (/ for the spectator camera). Fits up to ${fits}.`);
+    if (fogOff) out.push('Needs fog off (Settings → Fog → Off).');
+  } else if (target === 'preview') {
+    const useful = previewUsefulRes();
+    if (res > useful) out.push(`Past ${useful} the game shrinks the map preview and loses detail.`);
   }
-  if (target !== 'preview') { warn.hidden = true; return; }
-  const useful = previewUsefulRes();
-  const dpr = clamp(window.devicePixelRatio || 1, 1, 3);
-  warn.hidden = res <= useful;
-  warn.textContent = `Past ${useful} this won't help: the game shows map previews at most ${GAME_THUMB_BOX.w} × ${GAME_THUMB_BOX.h} points`
-    + (dpr > 1 ? ` (${Math.floor(GAME_THUMB_BOX.w * dpr)} × ${Math.floor(GAME_THUMB_BOX.h * dpr)} pixels on this screen)` : '')
-    + `, so it shrinks bigger pictures and rows and columns of pixels disappear. It will look worse than this preview, and uses more blocks.`;
+  warn.textContent = out.join(' ');
+  warn.hidden = !out.length;
 }
 
 function renderPixelLegend() {
@@ -597,7 +591,7 @@ function renderPixelLegend() {
  */
 function buildPixelLines() {
   if (!state.pixels) return [];
-  const ox = int('offsetX', 0, -OFFSET_MAX, OFFSET_MAX), oy = int('offsetY', 0, -OFFSET_MAX, OFFSET_MAX), oz = int('offsetZ', 0, -OFFSET_MAX, OFFSET_MAX);
+  const ox = int('offsetX', 0), oy = int('offsetY', 0), oz = int('offsetZ', 0);
   const { w, h, cells, palette, target } = state.pixels;
   if (target === 'upright') return uprightLines(state.pixels, ox, oy, oz);
   if (target === 'preview') {
@@ -657,18 +651,16 @@ function updateGameStartHint() {
   const hint = $('gameStartHint');
   if ($('pixelTarget').value !== 'game') return;
   if ($('gameStart').value === 'side') {
-    hint.textContent = 'The car starts on the ground just outside the top-left corner, to drive onto the picture.';
+    hint.textContent = 'The car starts beside the picture, to drive onto it.';
     hint.classList.remove('warn-hint');
     return;
   }
-  const { w, h } = pictureSize(int('resValue', 64)), { H, view, fits, fog } = skyStartLayout(w, h);
+  const { w, h } = pictureSize(int('resValue', 64, 1)), { H, fits, fog } = skyStartLayout(w, h);
   const m = v => Math.round(v * UNIT_METRES).toLocaleString();
   const foggy = fog > UPRIGHT_FOG_WARN;
-  hint.textContent = `The car starts ${m(H)} m above the middle of the picture. To see it in PolyTrack: press / for the spectator camera, `
-    + `drag the mouse down to look straight down, then hold Shift + C for about a second to rise above the start block. `
-    + (fits ? `From about ${m(view)} m up the whole picture fills the view.`
-      : `At ${m(view)} m the camera can only just see the ground, and the picture is bigger than the view: look around or fly (W A S D) for the rest.`)
-    + (foggy ? ` From that height the game's fog would cover ${Math.round(fog * 100)}% of it: turn fog off (Settings → Fog → Off).` : '');
+  hint.textContent = `The car starts ${m(H)} m above the middle. To see it: / (spectator camera), look down, hold Shift + C to rise.`
+    + (fits ? '' : ' Bigger than the view: look around or fly (W A S D).')
+    + (foggy ? ' Needs fog off (Settings → Fog → Off).' : '');
   hint.classList.toggle('warn-hint', foggy || !fits);
 }
 
@@ -706,7 +698,6 @@ const UPRIGHT_VIEW_DEPTH = 0.99 * UPRIGHT_FOG.far;
 // Closest it may stand (units, camera to face): any closer and the player is pressed against it.
 // "Position in the world" limit. The game's track format stores coordinates in at most 3 bytes
 // (up to 8,388,607 units); a code past that is rejected by the game as a whole.
-const OFFSET_MAX = 1000000;
 const UPRIGHT_MIN_D = 12;
 // With more fog than this a picture is washed out: bigger pictures are made for fog off (with a warning)
 const UPRIGHT_FOG_WARN = 1 / 3;
@@ -798,7 +789,7 @@ function uprightLines(px, ox, oy, oz) {
 
 async function generatePixel() {
   const px = state.pixels;
-  if (!px) { showNoCode('Choose an image to start'); return; }
+  if (!px) { showNoCode(state.pixelError || 'Choose an image to start'); return; }
   if (px.target === 'preview' && !px.planInfo) { showNoCode('Planning the blocks…'); return; }   // the plan schedules the code
   const lines = buildPixelLines();
   if (!lines.length) { showNoCode('Nothing to build - every pixel matches the empty background'); return; }
@@ -817,7 +808,7 @@ function initPixel() {
   for (const id of ['pixelEnv', 'pixelUseGround', 'pixelDither']) $(id).addEventListener('change', requantize);
   $('uprightStyle').addEventListener('change', () => { showTargetOptions(); resampleImage(); });
   $('gameStart').addEventListener('change', () => { updateGameStartHint(); scheduleCode('pixel', 0); });
-  $('pixelTarget').addEventListener('change', () => { if (showTargetOptions()) resampleImage(); else requantize(); });
+  $('pixelTarget').addEventListener('change', () => { showTargetOptions(); requantize(); });
   showTargetOptions();
   // a new file is processed straight away
   const drop = $('imgDrop');
@@ -829,22 +820,21 @@ function initPixel() {
   });
   drop.addEventListener('dragover', () => drop.classList.add('over'));
   for (const ev of ['dragleave', 'drop']) drop.addEventListener(ev, () => drop.classList.remove('over'));
-  // size: slider and number box stay in step; re-sample shortly after the last change
+  // size: re-sample shortly after typing stops (at once on Enter / leaving the box)
   let resTimer;
   // the code is marked out of date straight away, so nobody copies the old size's code in between
-  const resChanged = () => { clearTimeout(resTimer); resTimer = setTimeout(resampleImage, 120); if (state.pixelImage) scheduleCode('pixel', 2000); };
-  $('resRange').addEventListener('input', () => { $('resValue').value = $('resRange').value; updateResWarning(); resChanged(); });
+  const resChanged = wait => { clearTimeout(resTimer); resTimer = setTimeout(resampleImage, wait); if (state.pixelImage) scheduleCode('pixel', 2000); };
+  $('resValue').addEventListener('input', () => { updateResWarning(); resChanged(500); });
   $('resValue').addEventListener('change', () => {
-    $('resValue').value = clamp(int('resValue', 64), 4, pixelMaxRes());
-    $('resRange').value = $('resValue').value; updateResWarning(); resChanged();
+    $('resValue').value = int('resValue', 64, 1);
+    updateResWarning(); resChanged(30);   // (a moment for the warning to show before a big build)
   });
   $('preserveAspect').addEventListener('change', () => { showTargetOptions(); resampleImage(); });
-  bindRangeOutput('pixelOptimizeSec', v => v + ' s');
   // more time: carry on from the current plan rather than starting over
   $('pixelOptimizeSec').addEventListener('change', continuePlan);
   for (const id of ['pixelTrackName', 'pixelAuthor', 'offsetX', 'offsetY', 'offsetZ'])
     for (const ev of ['input', 'change']) $(id).addEventListener(ev, () => scheduleCode('pixel', 400));
-  // show the position that is really used (whole units, within the limit)
+  // show the position that is really used (whole units)
   for (const id of ['offsetX', 'offsetY', 'offsetZ'])
-    $(id).addEventListener('change', () => { $(id).value = int(id, 0, -OFFSET_MAX, OFFSET_MAX); });
+    $(id).addEventListener('change', () => { $(id).value = int(id, 0); });
 }

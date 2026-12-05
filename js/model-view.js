@@ -240,6 +240,81 @@ const modelView = (() => {
     draw();
   }
 
+  /** Turned copies of the part shapes, in units: by `id,rot,axis` (and whether simplified). */
+  const turnedCache = new Map();
+  /** A shape with its vertices snapped to a c-metre grid (fine curves → a few facets), repeats dropped. */
+  function simplify(tris, c) {
+    const out = [], seen = new Set(), p = new Float64Array(9);
+    for (let t = 0; t < tris.length; t += 9) {
+      for (let k = 0; k < 9; k++) p[k] = Math.round(tris[t + k] / c) * c;
+      const ax = p[3] - p[0], ay = p[4] - p[1], az = p[5] - p[2], bx = p[6] - p[0], by = p[7] - p[1], bz = p[8] - p[2];
+      if (!(ay * bz - az * by) && !(az * bx - ax * bz) && !(ax * by - ay * bx)) continue;
+      const vs = [p.slice(0, 3).join(), p.slice(3, 6).join(), p.slice(6, 9).join()].sort().join('|');
+      if (seen.has(vs)) continue;
+      seen.add(vs);
+      for (let k = 0; k < 9; k++) out.push(p[k]);
+    }
+    return new Float32Array(out);
+  }
+  function turnedShape(shape, rot, axis, quats, coarse) {
+    const key = `${shape.id},${rot},${axis},${coarse}`;
+    let s = turnedCache.get(key);
+    if (s) return s;
+    const src = coarse && shape.tris.length > 9 * 64 ? simplify(shape.tris, 2.5) : shape.tris;
+    const [x, y, z, w] = quats[axis][rot];
+    const R = [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w),
+      2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w),
+      2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)];
+    const T = src.length / 9, pos = new Float32Array(T * 9), nrm = new Int8Array(T * 12);
+    for (let v = 0; v < T * 3; v++) {
+      const a = src[v * 3] / 5, b = src[v * 3 + 1] / 5, c = src[v * 3 + 2] / 5;   // metres → units
+      pos[v * 3] = R[0] * a + R[1] * b + R[2] * c;
+      pos[v * 3 + 1] = R[3] * a + R[4] * b + R[5] * c;
+      pos[v * 3 + 2] = R[6] * a + R[7] * b + R[8] * c;
+    }
+    for (let t = 0; t < T; t++) {
+      const o = t * 9, ax = pos[o + 3] - pos[o], ay = pos[o + 4] - pos[o + 1], az = pos[o + 5] - pos[o + 2];
+      const bx = pos[o + 6] - pos[o], by = pos[o + 7] - pos[o + 1], bz = pos[o + 8] - pos[o + 2];
+      let nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+      const l = Math.hypot(nx, ny, nz) || 1;
+      for (let v = 0; v < 3; v++) nrm.set([Math.round(nx / l * 127), Math.round(ny / l * 127), Math.round(nz / l * 127), 0], t * 12 + v * 4);
+    }
+    s = { pos, nrm, T };
+    turnedCache.set(key, s);
+    return s;
+  }
+
+  /** The parts as fitted: each one's real hitbox, turned and placed as the game does. */
+  function setParts(fit, shapes, quats, palette, idx, L) {
+    if (!gl) return;
+    freeObj(objs.blocks); objs.blocks = null;
+    busyMesh = false;
+    if (fit && fit.n) {
+      const byId = new Map(shapes.map(s => [s.id, s])), K = fit.kinds;
+      const shapeOf = i => byId.get(K[fit.parts[i * 4] * 3]);
+      let total = 0;
+      for (let i = 0; i < fit.n; i++) total += shapeOf(i).tris.length / 9;
+      const coarse = total > 1e6;   // (huge builds: curved parts drawn with fewer facets)
+      const turned = i => { const k = fit.parts[i * 4]; return turnedShape(shapeOf(i), K[k * 3 + 1], K[k * 3 + 2], quats, coarse); };
+      let T = 0;
+      for (let i = 0; i < fit.n; i++) T += turned(i).T;
+      const pos = new Float32Array(T * 9), col = new Uint8Array(T * 12), nrm = new Int8Array(T * 12);
+      let o = 0;
+      for (let i = 0; i < fit.n; i++) {
+        const s = turned(i), x = L.ox + fit.parts[i * 4 + 1], y = fit.parts[i * 4 + 2], z = L.oz + fit.parts[i * 4 + 3];
+        const rgb = palette[idx[i]].rgb;
+        for (let v = 0; v < s.T * 3; v++) {
+          pos[(o + v) * 3] = s.pos[v * 3] + x; pos[(o + v) * 3 + 1] = s.pos[v * 3 + 1] + y; pos[(o + v) * 3 + 2] = s.pos[v * 3 + 2] + z;
+          col[(o + v) * 4] = rgb[0]; col[(o + v) * 4 + 1] = rgb[1]; col[(o + v) * 4 + 2] = rgb[2]; col[(o + v) * 4 + 3] = 255;
+        }
+        nrm.set(s.nrm, o * 4);
+        o += s.T * 3;
+      }
+      objs.blocks = makeObj(pos, col, nrm, null);
+    }
+    draw();
+  }
+
   /** Ground (environment colour) and the start block (blue, with an arrow the way the car faces). */
   function setScene({ ground, L }) {
     if (!gl) return;
@@ -301,7 +376,7 @@ const modelView = (() => {
   }
 
   return Object.assign(api, {
-    init, setMesh, setMeshTransform, setBlocks, setScene, draw,
+    init, setMesh, setMeshTransform, setBlocks, setParts, setScene, draw,
     show(m) { show = m; draw(); },
     showMeshWhileBusy() { busyMesh = true; draw(); },
   });

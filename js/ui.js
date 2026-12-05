@@ -93,7 +93,12 @@ function scheduleCode(mode = state.mode, delay = 200) {
   codeGen.timer = setTimeout(() => {
     codeGen.chain = codeGen.chain.then(async () => {
       if (ticket === codeGen.wanted) {   // skip runs a newer change has made pointless
-        try { await CODE_MAKERS[state.mode](); } catch (e) { reportError(e, { quiet: true }); }
+        // (no stale code left to copy when this one fails)
+        // (a value the track can't be made from - e.g. too far apart - is said in the status line)
+        try { await CODE_MAKERS[state.mode](); } catch (e) {
+          const msg = tooBigForBrowser(e) ? 'Too big for the browser - try smaller values.' : e.message;
+          showNoCode(msg); log(msg, 'err'); dbg('ERROR: ' + (e.stack || e.message), 'err');
+        }
       }
       codeGen.done = Math.max(codeGen.done, ticket);
     });
@@ -152,13 +157,13 @@ function initSegmented() {
   }
 }
 
-/** Show a range input's value in the <output id="<id>Val"> next to it. */
-function bindRangeOutput(id, format = v => v) {
-  const sync = () => { $(id + 'Val').textContent = format($(id).value); };
-  $(id).addEventListener('input', sync);
-  $(id).addEventListener('change', sync);
-  sync();
+/** An error from running out of room (array / Set / string / memory limits), not from a mistake. */
+function tooBigForBrowser(e) {
+  return e instanceof RangeError || /maximum size|array length|allocat|out of memory|string length/i.test(e && e.message || '');
 }
+// No size is refused: past these, a short warning says it may be slow
+const BIG_WARNING = 'Big: may take a long time to build, or never load in the game.';
+const BIG_TRACK_PARTS = 100000;   // parts in one track
 
 // ── Mode switching ─────────────────────────────────
 const MODES = {

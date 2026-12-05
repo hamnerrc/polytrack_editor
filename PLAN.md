@@ -175,24 +175,73 @@ The game's car physics is a deterministic WASM simulation in `simulation_worker.
       blocks are sampled nearest-texel (crisp edges). `node stress.mjs model,page`: 0 issues.
 - Test files come from tests/polytrack/model-gen.mjs (PNG / TGA / GLB / glTF / OBJ / PLY / 3MF / zip writers).
 
-### 8. Text boxes instead of sliders; shorter warnings; no limits (next)
+### 8. Text boxes instead of sliders; shorter warnings; no limits (done, live 2026-12-05)
 User (2026-12-04): "remove all sliders on the website, and replace with just a textbox, the warnings should
 be more concise everywhere also." "no limits to textboxes, just warn that it might take a while or forever
 to load". "as always, immediately push an update estimate to the website whenever something big changes".
-- [ ] Every <input type=range> → a number box (keep ids that code reads; drop the paired value boxes).
-- [ ] Remove max limits (and clamps in code); a short warning when a value is large (slow / may never load).
-- [ ] Shorten every warning / hint text (Pixel Art, 3D Model, Builder, KML, colour warning).
-- [ ] Tests (run.mjs setFields, stress.mjs) updated for the new fields; push.
+- [x] Every <input type=range> → a number box (resRange / modelSize / outputs / resTicks / bindRangeOutput
+      and the .slider CSS are gone; ids resValue, modelSizeValue, rndCurves, rndHills, pixelOptimizeSec,
+      modelSpin/Pitch/Roll kept). Size boxes: debounced 'input' + quick 'change'.
+- [x] No max limits: MAX_PIECES, piece maxes (except turn size 1-5), builder / KML / offset / pixel size
+      (PIXEL_MAX_RES → PIXEL_BIG_RES warning) / model size (MODEL_MAX_SIDE, MODEL_MAX_VOXELS refusal) caps.
+      Shared BIG_WARNING + BIG_TRACK_PARTS (100k) in ui.js; emitCode warns past 100k parts. Too far apart
+      for the code format (8,388,607 units): the encoder's error shows, no code. Past a canvas / memory:
+      "Too big for the browser…" messages.
+- [x] Shorter warnings / hints everywhere (colour warning, pixel size / fog / view, start hint, model hints
+      and file messages, builder overlap, KML, page hints).
+- [x] model-unit passes; stress.mjs updated (size box incl. 2100 / 99999, offsets 2e9 → "Too far apart",
+      model size 400 built with a warning, 6000 → memory message).
+- [x] Stress model, pixel, build + kml + page (one at a time): 0 issues each. Full `npm test`
+      (2026-12-05, with task 9): 38/38. Pushed together with task 9.
 
-### 9. Best-fitting blocks for 3D models (after 8)
+### 9. Best-fitting blocks for 3D models (done, live 2026-12-05)
 User (2026-12-04): "find all of the hitboxes of every block, and you should be picking the best blocks for
 every little detail of an STL or other model. this includes ramps, curves (probably not commonly used),
 pillars, and much more at your fingertips, in order to get really good resolution".
-- [ ] Extract every part's collision shape from the game (the physics' track part meshes) into a catalogue
-      (size in units, rotations, which colours each part can take).
-- [ ] Fit: per cell, the part (and rotation, colour) whose shape matches the model best (slopes for
-      ramps, pillars, half / quarter blocks, curves) instead of only flat Blocks.
-- [ ] Tests: offline shape-fit checks (a ramp → slope parts, a cylinder → pillars) and in the game.
+- [x] Hitboxes: `node tests/polytrack/dump-shapes.mjs` (no browser; reads the cached Init message and
+      physics worker in out/sim-cache) writes js/part-shapes.js: the 30 parts that take every block colour.
+      Only the Blocks family does: in the worker's part table (`new lo(checksum, category, id, models,
+      colours, tiles, …)`) every other part (planes, pillars, wall track, roads, signs) has the
+      environment colours only (0-3), so they can't follow a model's colours and are left out.
+- [x] Fitter js/model-fit.js (`makeModelFitLib(triBox)`, runs in the model worker): fine grid (Q cells per
+      unit, 2 or 1 for big models), cells classed DEEP / SHELL (1 unit under the surface) / SURF / THIN /
+      OUT / NEAR / NEAR_THIN; each part orientation pre-rasterised (24 turns, deduped: 480 at Q 2).
+      Rounds: (0) flat Blocks on the "Blocks only" grid where they fit cleanly (no spill, no overlap) -
+      flat faces come out exactly as Blocks only; (1-3) every shape, candidates from part faces matched to
+      surface normals (dot > 0.92), lazy greedy on value - LAMBDA per part, 8 best per surface unit;
+      (4) Blocks on the grid fill what is still bare. Then redundant parts are taken out. Colours per part
+      from unit voxels (voxelize ky 1); faces lying on the ground hardly count (both modes).
+- [x] UI: "Shapes: All shapes / Blocks only" (model.js `modelFitting`; past MODEL_FIT_MAX_CELLS = 150M
+      unit cells: Blocks only with a note); preview draws each part's real hitbox (model-view setParts);
+      code lines per id / rot / axis / colour.
+- [x] tests/polytrack/fit-unit.mjs (box → 8 Blocks, ramp → slopes, slab, post, sphere vs Blocks only);
+      run.mjs "3d model" checks every part (id, turn, colour, place) against the game's decode, plus a
+      sphere and a Blocks-only box; stress model times all-shapes builds.
+- [x] Full `npm test` (2026-12-05): 38/38 (now also runs fit-unit). Stress model: 0 issues (all shapes
+      sizes 1-30 in ≤ 3 s, a 200k-triangle sphere at 30 blocks: 6,623 parts in 11 s).
+- Speed (Q 2): sphere r 40 units (20 blocks) ≈ 3.3 s; torus ≈ 2 s. (vm contexts in tests make Math ~100×
+  slower: fit-unit loads the scripts with new Function.)
+- Looks (in-game screenshots): grid-aligned boxes are clean Blocks; spheres rounder than Blocks only but
+  faceted; walls at angles no part has (e.g. 30°) come out rough - Blocks only gives a clean staircase.
+Findings (2026-12-04):
+- Hitboxes: the physics Init message (captured in tests/polytrack/out/sim-cache/*.json → init.trackParts,
+  186 parts) has every part's collision triangles: {id, vertices: Float32 triangle soup in metres, part
+  origin at its grid point}. Block 29 = 12 tris, -10..10 × 0..5 × -10..10 m. List with sizes: run the
+  snippet in this plan's history or decode with Buffer.from(b64,'base64') → Float32Array.
+- Useful families: Blocks (29 Block, 53 HalfBlock prism, 54 QuarterBlock, 68-73 sloped wedges 2 units
+  tall + inner/outer corners, 174-177 half-block slopes, 85/86 curved slopes, 151/152 long curved, 87/88/
+  144/140/141/153/154 vertical curves 4 units tall, 155/188 corners, 130-133 BlockBridge 2 m beams),
+  Planes (0.2 m plates: 25, 55, 56, 189, 35 slope plate, 170-173, walls 26-28 1 m thick), Pillar (19-22
+  3 m columns, 20 = 2 m, branches 45-48, 101-116), WallTrack 31 (0.2 m vertical plate), Signs.
+- Placement: world matrix = translate(x, y, z × 5 m) · quaternion eo[axis][rotation] (THREE (x,y,z,w)):
+  eo = [[(0,0,0,1),(0,.7071,0,.7071),(0,1,0,0),(0,.7071,0,-.7071)],
+        [(0,0,1,0),(.7071,0,.7071,0),(1,0,0,0),(.7071,0,-.7071,0)],
+        [(0,0,-.7071,.7071),(.5,.5,-.5,.5),(.7071,.7071,0,0),(.5,.5,.5,-.5)],
+        [(0,0,.7071,.7071),(.5,-.5,.5,.5),(.7071,-.7071,0,0),(.5,-.5,-.5,-.5)],
+        [(.7071,0,0,.7071),(.5,.5,.5,.5),(0,.7071,.7071,0),(-.5,.5,.5,-.5)],
+        [(-.7071,0,0,.7071),(-.5,-.5,.5,.5),(0,-.7071,.7071,0),(.5,-.5,.5,-.5)]]
+  (axis 0 Y+, 1 Y-, 2 X+, 3 X-, 4 Z+, 5 Z-). Positions are whole units on all three axes (5 m grid).
+- Colours: only the 30 Blocks-family parts take the custom colours 32-40 (see above).
 User (2026-12-04): the user loads an STL file (with colour if it has any; "otherwise we will have to figure
 something else out"), sets the length in blocks of the model's longest side, sees a 3D preview they can
 rotate however they want in the world, then gets the track code built from blocks in matching colours.

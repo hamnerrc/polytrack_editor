@@ -236,7 +236,7 @@ export async function analyze(game, code) {
       const idx = parts.length;
       const tiles = [];
       partConfig(id).tiles.rotated(rot, axis).forEach((tx, ty, tz) => tiles.push([x + tx, y + ty, z + tz]));
-      parts.push({ x, y, z, id, name: names[id], rot, color, cp, start, tiles });
+      parts.push({ x, y, z, id, name: names[id], rot, axis, color, cp, start, tiles });
       byName[names[id]] = (byName[names[id]] || 0) + 1;
       for (const [a, b, c] of tiles) {
         const k = a + ',' + b + ',' + c;

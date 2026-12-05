@@ -40,20 +40,19 @@ const TRACK_STYLES = {
 };
 
 const TURN_SIZES = { 1: 'Sharp', 2: 'Tight', 3: 'Medium', 4: 'Wide', 5: 'Very wide' };
-const MAX_PIECES = 20000;
 /** Two different pieces in the same column closer than this (in units) vertically collide. */
 const VERTICAL_CLEARANCE = 3;
 
 const PIECE_INFO = {
-  S:  { name: 'Straight',    max: 2000, def: 1 },
+  S:  { name: 'Straight',    max: Infinity, def: 1 },
   L:  { name: 'Left turn',   max: 5,    def: 2 },
   R:  { name: 'Right turn',  max: 5,    def: 2 },
-  U:  { name: 'Hill up',     max: 100,  def: 1 },
-  D:  { name: 'Hill down',   max: 100,  def: 1 },
-  ZL: { name: 'S-bend left', max: 50,   def: 1 },
-  ZR: { name: 'S-bend right', max: 50,  def: 1 },
+  U:  { name: 'Hill up',     max: Infinity, def: 1 },
+  D:  { name: 'Hill down',   max: Infinity, def: 1 },
+  ZL: { name: 'S-bend left', max: Infinity, def: 1 },
+  ZR: { name: 'S-bend right', max: Infinity, def: 1 },
   C:  { name: 'Checkpoint',  max: 1,    def: 1 },
-  J:  { name: 'Gap',         max: 50,   def: 1 },
+  J:  { name: 'Gap',         max: Infinity, def: 1 },
 };
 
 // ── Recipe text ⇄ piece list ───────────────────────
@@ -81,7 +80,6 @@ function parseRecipe(text) {
           times = number();
           if (times === null) throw new Error('Recipe: "x" after ")" needs how many times to repeat, e.g. (S2 L1)x3.');
         }
-        if (inner.length * times + out.length > MAX_PIECES) throw new Error(`Recipe is too long (more than ${MAX_PIECES.toLocaleString()} pieces).`);
         for (let i = 0; i < times; i++) out.push(...inner);
         continue;
       }
@@ -95,10 +93,9 @@ function parseRecipe(text) {
       if (n === null) { pos = back; n = info.def; }
       if (n < 1 || n > info.max) {
         throw new Error(t === 'L' || t === 'R' ? `Recipe: ${t}${n} - turn sizes go from 1 (sharp) to 5 (very wide).`
-          : `Recipe: ${t}${n} - the number must be between 1 and ${info.max}.`);
+          : info.max === Infinity ? `Recipe: ${t}${n} - the number must be at least 1.` : `Recipe: ${t}${n} - the number must be between 1 and ${info.max}.`);
       }
       out.push({ t, n });
-      if (out.length > MAX_PIECES) throw new Error(`Recipe is too long (more than ${MAX_PIECES.toLocaleString()} pieces).`);
     }
   }
   return group(0);

@@ -54,8 +54,8 @@ function setRecipe(text, { remember = true } = {}) {
 /** Append a piece. `n` defaults to the value in the matching "how much" field. */
 function addPiece(t, n) {
   if (n === undefined) {
-    n = t === 'S' ? int('pcLen', 5, 1, 2000) : t === 'L' || t === 'R' ? int('pcTurn', 2, 1, 5)
-      : t === 'U' || t === 'D' ? int('pcHill', 1, 1, 100) : t === 'J' ? int('pcGap', 1, 1, 50) : 1;
+    n = t === 'S' ? int('pcLen', 5, 1) : t === 'L' || t === 'R' ? int('pcTurn', 2, 1, 5)
+      : t === 'U' || t === 'D' ? int('pcHill', 1, 1) : t === 'J' ? int('pcGap', 1, 1) : 1;
   }
   const text = recipeBox().value.trimEnd();
   const chunks = recipeChunks(text), last = chunks[chunks.length - 1];
@@ -81,7 +81,7 @@ function clearTrack() {
 }
 
 function repeatTrack() {
-  const text = recipeBox().value.trim(), times = int('repeatTimes', 2, 2, 500);
+  const text = recipeBox().value.trim(), times = int('repeatTimes', 2, 2);
   if (!text) { toast('Add some pieces first'); return; }
   setRecipe(`(${text})x${times}`);
 }
@@ -96,8 +96,8 @@ function loadExample(key) {
 function buildOptions() {
   return {
     style: $('buildStyle').value,
-    width: int('buildWidth', 1, 1, 12),
-    cpEvery: int('buildCpEvery', 0, 0, 10000),
+    width: int('buildWidth', 1, 1),
+    cpEvery: int('buildCpEvery', 0, 0),
     finish: $('buildFinish').checked,
   };
 }
@@ -130,12 +130,12 @@ function refreshBuildUI() {
   } else if (lay.collisions.length) {
     const c = lay.collisions[0], more = new Set(lay.collisions.map(c => c.piece)).size - 1;
     msg.className = 'build-msg warn';
-    msg.textContent = `${pieceName(c.piece)} runs into ${pieceName(c.other)}${more > 0 ? ` (and ${more} more)` : ''} - shown in red on the map. ` +
-      'Change the pieces, or put a hill (U) before the crossing so the road passes over.';
+    msg.textContent = `${pieceName(c.piece)} runs into ${pieceName(c.other)}${more > 0 ? ` (+${more} more)` : ''} (red on the map). ` +
+      'Change the pieces, or climb (U) to pass over.';
     msg.textContent = msg.textContent[0].toUpperCase() + msg.textContent.slice(1);
   } else {
     msg.className = 'build-msg ok';
-    msg.textContent = build.pieces.length ? 'Track fits together - no collisions.' : 'Empty track: just a start and a finish. Add pieces above.';
+    msg.textContent = build.pieces.length ? 'Track fits together.' : 'Empty track: add pieces above.';
   }
   refreshBuildStats();
   refreshExtrasList();
@@ -163,12 +163,12 @@ function randomTrack(append) {
     try { prefix = parseRecipe(recipeBox().value); } catch (e) { reportError(e); return; }
   }
   const pieces = randomPieces({
-    length: int('rndLen', 300, 10, 20000), curves: int('rndCurves', 50, 0, 100) / 100, hills: int('rndHills', 30, 0, 100) / 100,
+    length: int('rndLen', 300, 10), curves: int('rndCurves', 50, 0, 100) / 100, hills: int('rndHills', 30, 0, 100) / 100,
     seed, style: opts.style, width: opts.width, prefix,
   });
   const text = formatRecipe(pieces);
   setRecipe(append ? (recipeBox().value.trim() + ' ' + text).trim() : text);
-  $('rndSeedUsed').textContent = `Seed ${seed} - type it into the seed box to get this exact track again.`;
+  $('rndSeedUsed').textContent = `Seed ${seed} (type it in to get this track again).`;
   dbg(`Random track: seed ${seed}, ${pieces.length} pieces`, 'ok');
   toast(`Random track: ${pieces.length} pieces`);
 }
@@ -202,13 +202,11 @@ function addExtra() {
   const extra = {
     id, rot,
     x: int('exE') * CS, y: int('exY'), z: -int('exN') * CS,
-    nx: int('exCountE', 1, 1, 500), nz: int('exCountN', 1, 1, 500), ny: int('exCountY', 1, 1, 200),
+    nx: int('exCountE', 1, 1), nz: int('exCountN', 1, 1), ny: int('exCountY', 1, 1),
   };
-  const total = extra.nx * extra.ny * extra.nz;
-  if (total > 100000 && !confirm(`That is ${total.toLocaleString()} blocks and may be too large to import. Add anyway?`)) return;
   build.extras.push(extra);
   rebuildTrack();
-  toast(`${partLabel(PART_BY_ID.get(id).name)} × ${total.toLocaleString()} added`);
+  toast(`${partLabel(PART_BY_ID.get(id).name)} × ${(extra.nx * extra.ny * extra.nz).toLocaleString()} added`);
 }
 
 function removeExtra(i) { build.extras.splice(i, 1); rebuildTrack(); }
@@ -371,10 +369,6 @@ function initBuilder() {
   for (const id of ['buildStyle', 'buildWidth', 'buildCpEvery', 'buildFinish']) $(id).addEventListener('change', rebuildTrack);
   $('buildExample').addEventListener('change', ev => loadExample(ev.target.value));
   for (const id of ['buildTrackName', 'buildAuthor', 'buildEnv']) for (const ev of ['input', 'change']) $(id).addEventListener(ev, () => scheduleCode('build', 400));
-  for (const id of ['rndCurves', 'rndHills']) {
-    const sync = () => { $(id + 'Val').textContent = $(id).value + '%'; };
-    $(id).addEventListener('input', sync); sync();
-  }
   const canvas = $('buildCanvas');
   canvas.addEventListener('mousemove', buildHover);
   canvas.addEventListener('keydown', buildKey);

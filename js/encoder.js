@@ -106,7 +106,7 @@ function buildBinary(lines, environment = 0, sun = 0) {
   const xB = byteWidth(mxX), yB = byteWidth(mxY), zB = byteWidth(mxZ);
   // the format has 2 bits per axis for the byte count: 4-byte coordinates can't be written
   if (Math.max(xB, yB, zB) > 3)
-    throw new Error(`The track reaches ${Math.max(mxX, mxY, mxZ).toLocaleString('en-US')} units from the world's centre; PolyTrack codes hold up to 8,388,607.`);
+    throw new Error(`Too far apart: the track spans ${Math.max(mxX, mxY, mxZ).toLocaleString('en-US')} units, PolyTrack codes hold up to 8,388,607.`);
   const ids = [...groups.keys()].sort((a, b) => a - b);
   const extra = id => (CHECKPOINT_IDS.has(id) ? 2 : 0) + (START_IDS.has(id) ? 4 : 0);
   let total = 2 + 12 + 1;
@@ -163,8 +163,11 @@ function emitCode(code, lines = []) {
   setStat('E', (code.length / 1024).toFixed(1) + ' KB');
   // Without a start block the game has nowhere to put the car
   const hasStart = lines.some(l => START_IDS.has(l.id) && (l.packed ? l.packed.length : l.points.length));
-  if (hasStart || state.mode === 'pixel') log(`Code ready - ${code.length.toLocaleString()} characters`, 'ok');
-  else log(`Code ready - ${code.length.toLocaleString()} characters, but there is no start block (e.g. ID 92), so the track cannot be driven`, 'warn');
+  const parts = lines.reduce((n, l) => n + (l.packed ? l.packed.length / 3 : l.points.length), 0);
+  const ready = `Code ready - ${code.length.toLocaleString()} characters`;
+  if (parts > BIG_TRACK_PARTS) log(`${ready}. ${parts.toLocaleString()} parts: may load slowly in the game, or never.`, 'warn');
+  else if (hasStart || state.mode === 'pixel') log(ready, 'ok');
+  else log(`${ready}, but no start block: the track can't be driven.`, 'warn');
   dbg(`Encoded: ${code.length} chars`, 'ok');
 }
 

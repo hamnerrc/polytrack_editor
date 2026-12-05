@@ -159,8 +159,8 @@ async function attachTextures(mesh, files) {
   }
   delete mesh.textureRefs;
   const notes = [];
-  if (missing.size) notes.push(`Texture image${missing.size > 1 ? 's' : ''} ${[...missing].slice(0, 4).join(', ')}${missing.size > 4 ? '…' : ''} ${missing.size > 1 ? 'were' : 'was'} not chosen: choose ${missing.size > 1 ? 'them' : 'it'} together with the model (or drop its whole folder, or a .zip) to get the colours.`);
-  if (broken.size) notes.push(`Could not read the texture image${broken.size > 1 ? 's' : ''} ${[...broken].slice(0, 4).join(', ')}.`);
+  if (missing.size) notes.push(`Missing texture${missing.size > 1 ? 's' : ''} ${[...missing].slice(0, 4).join(', ')}${missing.size > 4 ? '…' : ''}: add ${missing.size > 1 ? 'them' : 'it'} with the model, or use a .zip / folder.`);
+  if (broken.size) notes.push(`Can't read texture${broken.size > 1 ? 's' : ''} ${[...broken].slice(0, 4).join(', ')}.`);
   if (notes.length) mesh.note = [mesh.note, ...notes].filter(Boolean).join(' ');
   if (!used) { mesh.uvs = mesh.tex = null; mesh.textures = null; }
   else {
@@ -394,7 +394,7 @@ function parseOBJ(text, mtlTexts = [], fileName = '') {
   const kinds = [usedVC && 'vertex colours', (usedMat || usedTex) && 'materials (.mtl)'].filter(Boolean);
   const mesh = finishMesh(pos, col, has, 'OBJ ' + (kinds.join(' and ') || 'materials (.mtl)'), { uv, ti, refs });
   if (mesh.textureRefs) for (const r of mesh.textureRefs) r.base ||= dirOf(fileName);
-  if (!mesh.cols && !mesh.textureRefs && missingMats.size) mesh.note = `The OBJ uses materials (${[...missingMats].slice(0, 3).join(', ')}) - choose its .mtl file together with it to get their colours.`;
+  if (!mesh.cols && !mesh.textureRefs && missingMats.size) mesh.note = 'Add its .mtl file for the colours.';
   return mesh;
 }
 
@@ -524,7 +524,7 @@ async function parseGLTF(buf, fileName, files) {
   if (bytes.length >= 4 && dv.getUint32(0, true) === 0x46546C67) {   // "glTF": binary
     if (bytes.length < 20) throw new Error('This GLB file is cut short.');
     const version = dv.getUint32(4, true);
-    if (version !== 2) throw new Error(`This GLB file is glTF version ${version}; only version 2 can be read (export it again from a current program).`);
+    if (version !== 2) throw new Error(`This is glTF version ${version}; only version 2 can be read.`);
     for (let p = 12; p + 8 <= bytes.length;) {
       const len = dv.getUint32(p, true), type = dv.getUint32(p + 4, true);
       if (p + 8 + len > bytes.length) throw new Error('This GLB file is cut short.');
@@ -536,11 +536,11 @@ async function parseGLTF(buf, fileName, files) {
   } else if (/\.glb$/i.test(fileName)) throw new Error('This does not look like a GLB file.');
   else json = parseJSON(bytes, 'This .gltf file');
   if (!json || typeof json !== 'object') throw new Error('This .gltf file is damaged.');
-  if (json.asset && !/^2\./.test(String(json.asset.version))) throw new Error(`This is glTF version ${json.asset.version}; only version 2 can be read (export it again from a current program).`);
+  if (json.asset && !/^2\./.test(String(json.asset.version))) throw new Error(`This is glTF version ${json.asset.version}; only version 2 can be read.`);
   const compressed = ext => /draco/i.test(ext) ? 'Draco' : /meshopt/i.test(ext) ? 'meshoptimizer' : null;
   for (const e of json.extensionsRequired || []) {
     const c = compressed(e);
-    if (c) throw new Error(`${name} is compressed with ${c}, which the editor can't unpack: export it again without compression (Blender: File > Export > glTF, untick Compression).`);
+    if (c) throw new Error(`${name} uses ${c} compression, which can't be read: export it without compression.`);
   }
   // the data
   const buffers = [];
@@ -549,7 +549,7 @@ async function parseGLTF(buf, fileName, files) {
     const d = dataURI(b.uri);
     if (d) { buffers.push(d.bytes); continue; }
     const f = findModelFile(files, b.uri, dirOf(fileName), true);
-    if (!f) throw new Error(`${baseName(b.uri)}, the data of ${name}, was not chosen: choose it (and the texture images) together with the .gltf file, or drop its whole folder or a .zip of it.`);
+    if (!f) throw new Error(`${name} needs ${baseName(b.uri)}: add it (and the textures), or use a .zip / folder.`);
     buffers.push(await fileBytes(f));
   }
   const damaged = () => new Error(`${name} is damaged (its data does not fit together).`);
@@ -639,7 +639,7 @@ async function parseGLTF(buf, fileName, files) {
     const mode = prim.mode ?? 4;
     if (mode < 4 || prim.attributes?.POSITION == null) return;   // points and lines: nothing to build
     if (prim.extensions && Object.keys(prim.extensions).some(compressed) && json.accessors?.[prim.attributes.POSITION]?.bufferView == null)
-      throw new Error(`${name} is compressed with ${compressed(Object.keys(prim.extensions).find(compressed))}, which the editor can't unpack: export it again without compression.`);
+      throw new Error(`${name} uses ${compressed(Object.keys(prim.extensions).find(compressed))} compression, which can't be read: export it without compression.`);
     const P = accessor(prim.attributes.POSITION), nv = P.count;
     const I = prim.indices != null ? accessor(prim.indices).data : null, ni = I ? I.length : nv;
     const at = k => I ? I[k] : k;
@@ -705,7 +705,7 @@ async function parseGLTF(buf, fileName, files) {
   if (!pos.length && !(json.nodes || []).length) for (const m of meshes) for (const prim of m.primitives || []) emitPrimitive(prim, ID4);
   const mesh = finishMesh(pos, col, has, 'glTF ' + ([usedMat && 'materials', usedVC && 'vertex colours'].filter(Boolean).join(' and ') || 'materials'), { uv, ti, refs });
   mesh.up = 'y';
-  if (noUV) mesh.note = 'Some textured parts have no texture coordinates, so they show their material\'s plain colour.';
+  if (noUV) mesh.note = 'Some textured parts have no texture coordinates: plain colour there.';
   return mesh;
 }
 

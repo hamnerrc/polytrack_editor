@@ -224,6 +224,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 
 .field { display: block; margin: 0 0 .7rem; }
 .up-field { margin-top: .8rem; }
+.drop + .field, .drop + .hint, .seg-cards + .field, .only-preview > .field:first-child { margin-top: .8rem; }
 .field:last-child { margin-bottom: 0; }
 .field > span { display: block; margin-bottom: .3rem; color: var(--text); font-size: 12.5px; font-weight: 550; }
 .field > span em { color: var(--muted); font-style: normal; font-weight: 400; }
@@ -345,11 +346,6 @@ input.switch:checked::after { transform: translateX(16px); }
 input.switch:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 
 /* Slider row: label · range · value */
-.slider { display: flex; align-items: center; gap: .7rem; margin: .5rem 0; }
-.slider > span { flex: 0 0 52px; color: var(--text); font-size: 12.5px; font-weight: 550; }
-.slider input[type="range"] { flex: 1 1 auto; min-width: 0; accent-color: var(--accent); }
-.slider output { flex: 0 0 44px; color: var(--muted); font-size: 12.5px; text-align: right; font-variant-numeric: tabular-nums; }
-.slider input[type="number"] { flex: 0 0 64px; width: 64px; height: 30px; text-align: center; }
 
 /* Buttons */
 .btn {

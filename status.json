@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-05T01:40:52Z",
+ "updated": "2026-12-05T01:50:54Z",
  "eta": "2026-12-05T01:43:20Z",
  "state": "working",
  "message": "Just shipped: pixel-art fixes from the stress test (clear message for files that aren't images, size box and slider agree, position limited to what the game accepts). Working on now: a final full stress test, then a much smarter test-driving bot that plans with the game's own physics."

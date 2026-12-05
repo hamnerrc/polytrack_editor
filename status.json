@@ -1,6 +1,6 @@
 {
- "updated": "2026-12-05T09:34:47Z",
- "eta": "2026-12-05T09:34:47Z",
- "state": "working",
- "message": "Updated: 3D models from slopes, curves and wedges; text boxes instead of sliders"
+ "updated": "2026-12-05T09:34:57Z",
+ "eta": null,
+ "state": "idle",
+ "message": "Just shipped: 3D models built from slopes, curves and wedges (not only blocks), and text boxes instead of sliders. All caught up."
 }

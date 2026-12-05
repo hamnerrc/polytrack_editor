@@ -1,6 +1,6 @@
 {
- "updated": "2026-12-05T00:40:38Z",
- "eta": "2026-12-05T01:10:37Z",
+ "updated": "2026-12-05T00:43:20Z",
+ "eta": "2026-12-05T01:43:20Z",
  "state": "working",
- "message": "Just shipped: in-game pixel art starts high above the centre of the picture (press / for the spectator camera, look down, hold Shift + C); upright paintings up to ~700 that stay drawn wherever you look; KML fixes (stray far-away points left out, paths across the 180° line, a 45-second freeze after very long paths). Working on now: stress-testing pixel art at its limits, then a much smarter test-driving bot that plans with the game's own physics."
+ "message": "Just shipped: pixel-art fixes from the stress test (clear message for files that aren't images, size box and slider agree, position limited to what the game accepts). Working on now: a final full stress test, then a much smarter test-driving bot that plans with the game's own physics."
 }

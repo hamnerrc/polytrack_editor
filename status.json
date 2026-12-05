@@ -1,6 +1,6 @@
 {
- "updated": "2026-12-05T03:41:17Z",
- "eta": "2026-12-05T03:53:58Z",
+ "updated": "2026-12-05T03:50:50Z",
+ "eta": "2026-12-05T05:05:50Z",
  "state": "working",
- "message": "Test bot: real-game test run, then publishing the new bot and the colour warning"
+ "message": "Test bot hardening: real-game test runs (builder, KML, 3D models), then publishing"
 }

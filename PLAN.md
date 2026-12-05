@@ -31,7 +31,7 @@ Keep it current: tick tasks off, add notes about anything half-done **before** s
 - Upright paintings, fog-off sizes up to 366.
 - Stress test of Track Builder and KML; recipe parser fixes.
 
-### 1. Finish the interrupted stress test (in progress)
+### 1. Finish the interrupted stress test (done)
 - [x] Recover the stress script (now `tests/polytrack/stress.mjs`) and site-status tools (`tools/site-status/`).
 - [x] KML stray points (e.g. `1,2` among Californian points): isolated far-away points are left out, with a
       warning naming them; paths over 100k blocks get a "the game may not load this" warning.
@@ -47,7 +47,9 @@ Keep it current: tick tasks off, add notes about anything half-done **before** s
       made codes the game rejects (format holds up to 8,388,607: offsets now limited to ±1,000,000 and the
       encoder refuses such codes with a clear message). Transparent picture: "nothing to build" is right.
       Re-run: 0 issues.
-- [ ] Fix whatever it finds, push, re-run `node stress.mjs` (all sections).
+- [x] Full re-run (`node stress.mjs`, all sections): 2 findings, both accepted: a 250,009-part build took
+      23 s (threshold 20 s; ~0.1 ms per part, CPU shared with bot experiments) and one KML elevation case
+      took 66 s (a single uncached open-elevation.com request; cached cases take 0.9 s).
 
 ### 2. Upright paintings past the view distance (done, live)
 User: past the size where even fog-off can't show it, cap the distance and keep growing the painting;
@@ -81,15 +83,46 @@ User: put the start block in the very centre, high in the sky, so switching to t
 User wants the bot "drastically improved". Decision (user, 2026-12-04): **physics planner**.
 The game's car physics is a deterministic WASM simulation in `simulation_worker.bundle.js`
 (messages Init / CreateCar / Verify / Update; `isRealtime: false` runs it as fast as possible).
-- [ ] Run the game's simulation worker ourselves (from the game page) and step a car with any inputs,
-      reading its state (position, speed, checkpoints, finished).
-- [ ] Pathfinding over the track's real road surface (from the game's part geometry) to the next
-      checkpoint / finish: a distance field that guides the search.
-- [ ] Planner: search over input sequences in the simulation (beam search / MPC), with recovery.
-- [ ] Confirm in the real game: play the planned inputs (closed loop, re-planning from the real car's
-      state) until the game registers the finish.
+- [x] `tests/polytrack/sim.mjs`: the game's simulation worker + physics engine (lib/polytrack_physics.js,
+      polytrack_physics.wasm; cached in out/sim-cache) run in a Node `vm` context, patched in memory to
+      expose its car functions. Fed the game's own Init / CreateCar messages, captured in the game page
+      (`captureSim` in lib.mjs, hook on `Worker.prototype.postMessage`). ~15k physics frames/s (15x real
+      time) with the stress test sharing the CPU. Car state = the game's decoder (4-byte car id first).
+- [ ] Track geometry in world space: part mesh vertices rotated by the game's `io(rotation, axis)` and
+      moved by grid x `partSize`; checkpoint / finish detector boxes the same way.
+- [ ] Road-surface pathfinding: sample the upward-facing triangles on a 1 m grid (several levels for
+      bridges), connect neighbours (small height steps), Dijkstra from the next checkpoint / finish with a
+      cost that keeps away from edges (clearance). Gives a distance-to-go field and a path.
+- [ ] Offline planner (Node): a tracking controller (pure pursuit along the path, steering servo on the
+      state's `steering` value, speed profile) run in the sim; on a failure (fell, stuck, wrong way)
+      rewind to a snapshot ~1.5 s earlier and lower the speed limit there; repeat until it finishes.
+      Result: path + speed profile + recording.
+- [ ] Real game: the worker posts every frame's state (with the keys it applied) to the page, so the
+      page hook can read the exact car state; drive with the same tracking controller (keys via CDP,
+      small viewport). Check the controller first in the sim with random input delays (20-150 ms).
+      Determinism check: replay the real game's applied keys in Node, positions must match exactly.
 - [ ] Replace `drive()` in `tests/polytrack/lib.mjs`; full suite `npm test` passes, including the twisty
       random tracks the old autopilot got stuck on.
+
+### 5. Coloured 3D models from STL files (queued, after task 4)
+User (2026-12-04): the user loads an STL file (with colour if it has any; "otherwise we will have to figure
+something else out"), sets the length in blocks of the model's longest side, sees a 3D preview they can
+rotate however they want in the world, then gets the track code built from blocks in matching colours.
+- Colour in STL: only binary STL has it, in each triangle's 2 attribute bytes (VisCAM / SolidView: bit 15
+  set = has colour, 5 bits each RGB; Materialise Magics: "COLOR=" + "MATERIAL=" in the header, bit 15
+  meaning reversed). ASCII STL has none. Without colour: to decide then (e.g. one colour the user picks,
+  or colouring by height / by face direction); maybe also read colour formats (OBJ+MTL, PLY, 3MF).
+- Voxelise the (rotated, scaled) mesh into blocks; surface shell vs solid fill to decide (parts count:
+  keep the RAM rule in mind, ≤ 50k parts for in-game tests).
+- Colours: block colours as the game shows them (reuse the pixel-art palettes / measured colours).
+- Tests in the real game like the pixel-art ones (screenshots from known camera positions).
+
+### 6. Warn when much of a picture / model is in colours the game can't show well (queued)
+User (2026-12-04): if a large share of the pixel art (or STL model) is in a colour that the available
+block colours reproduce badly, tell the user it won't look as good; still let them build it.
+- Measure per pixel the colour error after matching (the editor already matches in a perceptual space);
+  warn when e.g. > 25 % of the filled pixels are off by more than a threshold, naming the colours
+  (swatches) that are hard to make.
 
 ## Notes
 - Test browsers block the game's server (`GAME_SERVERS` in lib.mjs: vps.kodub.com), so no test or bot

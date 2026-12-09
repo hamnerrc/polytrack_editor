@@ -1,36 +1,77 @@
 'use strict';
-// 3D model → the game parts that fit it best ("Shapes: best fit").
+// 3D model → game parts: "Blocks only" and "All shapes".
 //
 // The game places parts on a 5 m grid (1 unit) on all three axes, turned 90° at a time (24 ways), and
-// parts may overlap. Besides the 4 × 1 × 4-unit Block there are wedges and slopes, curves, half and
-// quarter blocks, thin plates, beams and pillars (their real hitboxes: js/part-shapes.js), so a model
-// can be followed much more closely than with whole Blocks:
-//  1. The model is sampled on a fine grid (Q cells per unit): outside (flood fill from the border),
-//     surface (cells the triangles touch) and inside.
-//  2. Every cell gets a value: + for the inside layer just under the surface (it should be covered),
-//     + for thin surface (a sheet or pole thinner than a cell), - for outside (covering it adds what
-//     the model doesn't have), 0 deeper inside (it may be covered or not: nobody sees it).
-//  3. Candidates: every part, turned every way, placed so that one of its faces lies on the model's
-//     surface where the surface faces the same way (towards the outside, read off the fine grid).
-//  4. Greedy: the candidate that covers the most value (minus a cost per part) is placed, again and
-//     again (gains re-checked lazily as parts cover cells), until no part gains more than it costs.
+// parts may overlap ("block mixing"). A Block is 4 × 1 × 4 units, so placed at any whole unit and turned
+// any of its three ways (flat, on its side either way) it follows a model to the unit.
+//  1. The model is sampled on a fine grid (Q cells per unit): surface (cells the triangles touch), outside
+//     (flood fill from the border), the inside layer touching the surface (SEAL), deeper inside, and thin
+//     surface (a sheet or rod thinner than a cell, with no inside near).
+//  2. The base: a unit cell is solid when at least half of it is inside, or it holds the SEAL layer or
+//     thin surface. Every solid unit cell next to a non-solid one is covered by Blocks - first those lying
+//     wholly in the solid (most new cells first, snuggest first), then the one sticking out least. Every
+//     path from outside into the model crosses the SEAL layer, so the base has no holes: the result is
+//     the model's own shape at 5 m, with the same pieces and tunnels (tests/polytrack/topo.mjs checks it).
+//  3. All shapes: every other part, turned every way, placed so that one of its faces lies on the model's
+//     surface where the surface faces the same way, is added (greedy, gains re-checked lazily) where it
+//     fills the notches between the base's steps and the model's surface without sticking out - how much
+//     of each surface cell is inside comes from the plane of the nearest triangle through it.
 // Colours: each part takes the colour of the model's surface it covers.
 //
 // Self-contained (no outside names): the model worker is built from this function's source.
 function makeModelFitLib(triBox) {
-  const UNIT_M = 5;
+
+  /** Flood fill along rows (x): every cell of value E reachable from the seeds (6 neighbours, never below
+   *  row 0 - the ground) becomes V. A grid of gx × gy × gz cells, x fastest, then z, then y. */
+  function spanFill(A, gx, gy, gz, E, V, seeds, nSeeds) {
+    const sy = gx * gz;
+    let st = new Int32Array(Math.max(1 << 16, nSeeds)), n = 0;
+    for (let s = 0; s < nSeeds; s++) st[n++] = seeds[s];
+    while (n) {
+      const g = st[--n];
+      if (A[g] !== E) continue;
+      const i = g % gx, row = g - i, r = row / gx, k = r % gz, j = (r - k) / gz;
+      let l = g, h = g;
+      while (l > row && A[l - 1] === E) l--;
+      while (h < row + gx - 1 && A[h + 1] === E) h++;
+      A.fill(V, l, h + 1);
+      for (let d = 0; d < 4; d++) {
+        const off = d === 0 ? -gx : d === 1 ? gx : d === 2 ? -sy : sy;
+        if (d === 0 ? k === 0 : d === 1 ? k === gz - 1 : d === 2 ? j === 0 : j === gy - 1) continue;
+        let prev = false;
+        for (let x = l + off, e = h + off; x <= e; x++) {
+          const em = A[x] === E;
+          if (em && !prev) { if (n === st.length) { const s2 = new Int32Array(n * 2); s2.set(st); st = s2; } st[n++] = x; }
+          prev = em;
+        }
+      }
+    }
+  }
+  const UNIT_M = 5, BLOCK_ID = 29;
   // cell classes (low 3 bits of a cell's byte; the high 5 bits: how much parts cover it in eighths, 0-31 -
   // more than 8 = covered more than once, kept so that a part can be taken out again)
-  const DEEP = 0, SHELL = 1, SURF = 2, THIN = 3, OUT = 4, NEAR = 5, NEAR_THIN = 6;
+  // (SEAL: the first inside layer, touching the surface - every path from outside into the model crosses
+  // it, so once parts cover all of it the model has no holes. Classes from OUT up are outside.)
+  const DEEP = 0, SHELL = 1, SURF = 2, THIN = 3, SEAL = 4, OUT = 5, NEAR = 6, NEAR_THIN = 7;
   // value of covering a whole cell, per class (× 2): the layer under the surface +1; thin surface +1.5
   // (a sheet or rod thinner than a cell: without it, it is simply missing); outside -3, but only -2
   // right next to the surface (a part a little proud of the surface shows less - but bits sticking out
   // are what makes a fitted model look rough, so both cost more than covering gains)
   // (next to a thin surface only -1: no part is as thin as a sheet can be, so it comes out thicker)
-  const VAL = new Int8Array([0, 2, 0, 3, -6, -4, -2, 0]);
+  // (the layer touching the surface +4: it must be covered in the end - the sealing pass covers what the
+  // greedy leaves, whatever it costs, so the greedy had better pick good parts for it first)
+  const VAL = new Int8Array([0, 2, 0, 3, 4, -6, -4, -2]);
   const LAMBDA = 0.15;          // cost of one more part, in unit³ of covered value
   const OVERLAP = 0.2;          // (× 2) cost of covering what is already covered: overlaps are wasted parts
                                 // and coplanar overlapping faces can flicker in the game
+
+  // the 26 directions to a cell's neighbours (unit vectors)
+  const DIR26 = new Float64Array(78), STEP26 = [];
+  for (let n = 0, dz = -1; dz <= 1; dz++) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+    if (!dx && !dy && !dz) continue;
+    const l = Math.hypot(dx, dy, dz);
+    DIR26[n * 3] = dx / l; DIR26[n * 3 + 1] = dy / l; DIR26[n * 3 + 2] = dz / l; STEP26.push([dx, dy, dz]); n++;
+  }
 
   /** 3 × 3 rotation matrix (row-major, whole numbers) of a quaternion (x, y, z, w) turning by 90° steps. */
   function quatMat([x, y, z, w]) {
@@ -221,14 +262,21 @@ function makeModelFitLib(triBox) {
     const t0 = last;
     const tick = p => { if (Date.now() - last > 150) { last = Date.now(); progress(p); } };
 
-    // 1. surface: cells the triangles touch
+    // 1. surface: cells the triangles touch - and, for All shapes, the plane of the nearest triangle
+    //    through each (how far the cell's centre is from it, and which way it faces: later, how much of
+    //    the cell is inside the model)
     const T = tris.length / 9, v = new Float64Array(9), rel = new Float64Array(9);
+    const planes = !orients.every(o => o.id === BLOCK_ID);
+    const pDist = planes ? new Int8Array(cells.length) : null;     // signed distance, 1/64 cell (±2 cells)
+    const pDir = planes ? new Uint8Array(cells.length) : null;     // nearest of the 26 directions (1-26) | |n|₁ level << 5
     for (let t = 0; t < T; t++) {
       for (let c = 0; c < 3; c++) {
         const x = tris[t * 9 + c * 3], y = tris[t * 9 + c * 3 + 1], z = tris[t * 9 + c * 3 + 2];
-        v[c * 3] = (((R[0] * x + R[1] * y + R[2] * z) * s + off[0]) * 4 + P) * Q;
-        v[c * 3 + 1] = ((R[3] * x + R[4] * y + R[5] * z) * s * 4 + off[1]) * Q;
-        v[c * 3 + 2] = (((R[6] * x + R[7] * y + R[8] * z) * s + off[2]) * 4 + P) * Q;
+        // (nudged a hair, 1/1000 cell: a face lying exactly on a cell boundary - a model's flat sides at
+        // whole units - then touches the cells on one side only, not a band two cells thick)
+        v[c * 3] = (((R[0] * x + R[1] * y + R[2] * z) * s + off[0]) * 4 + P) * Q + 1e-3;
+        v[c * 3 + 1] = ((R[3] * x + R[4] * y + R[5] * z) * s * 4 + off[1]) * Q + 1e-3;
+        v[c * 3 + 2] = (((R[6] * x + R[7] * y + R[8] * z) * s + off[2]) * 4 + P) * Q + 1e-3;
       }
       // (a face lying on the ground isn't a surface to build: the ground closes the model there, as in
       // "Blocks only" - else its underside would want a layer of parts under the floor)
@@ -242,13 +290,23 @@ function makeModelFitLib(triBox) {
       const ex = v[3] - v[0], ey = v[4] - v[1], ez = v[5] - v[2], fx = v[6] - v[0], fy = v[7] - v[1], fz = v[8] - v[2];
       const pnx = ey * fz - ez * fy, pny = ez * fx - ex * fz, pnz = ex * fy - ey * fx;
       const reach = 0.5 * (Math.abs(pnx) + Math.abs(pny) + Math.abs(pnz)) * (1 + 1e-5) + 1e-9;
+      const len = Math.hypot(pnx, pny, pnz) || 1, ux_ = pnx / len, uy_ = pny / len, uz_ = pnz / len;
+      let dirCode = 0;
+      if (planes) {
+        let bd = -2;
+        for (let q = 0; q < 26; q++) { const dt = ux_ * DIR26[q * 3] + uy_ * DIR26[q * 3 + 1] + uz_ * DIR26[q * 3 + 2]; if (dt > bd) { bd = dt; dirCode = q + 1; } }
+        dirCode |= Math.round((Math.abs(ux_) + Math.abs(uy_) + Math.abs(uz_) - 1) / 0.7321 * 7) << 5;
+      }
       for (let j = j0; j <= j1; j++) for (let k = k0; k <= k1; k++) for (let i = i0; i <= i1; i++) {
         const g = at(i, j, k);
-        if (cells[g]) continue;
         const d = pnx * (i + 0.5 - v[0]) + pny * (j + 0.5 - v[1]) + pnz * (k + 0.5 - v[2]);
         if (d > reach || d < -reach) continue;
+        const q = Math.max(-127, Math.min(127, Math.round(d / len * 64)));
+        if (cells[g] && (!planes || Math.abs(q) >= Math.abs(pDist[g]))) continue;   // (a nearer plane already)
         for (let c = 0; c < 3; c++) { rel[c * 3] = v[c * 3] - i - 0.5; rel[c * 3 + 1] = v[c * 3 + 1] - j - 0.5; rel[c * 3 + 2] = v[c * 3 + 2] - k - 0.5; }
-        if (triBox(rel, 0.5 + 1e-5)) cells[g] = SURF;
+        if (!triBox(rel, 0.5 + 1e-5)) continue;
+        cells[g] = SURF;
+        if (planes) { pDist[g] = q; pDir[g] = dirCode; }
       }
       if ((t & 1023) === 0) tick(0.3 * t / T);
     }
@@ -262,19 +320,19 @@ function makeModelFitLib(triBox) {
     };
     const pop = () => { const g = q[qh]; qh = (qh + 1) & (q.length - 1); qn--; return g; };
     // (DEEP is 0, so "unvisited inside" until the fill says otherwise; OUT marks visited)
-    for (let j = 0; j < FY; j++) for (let k = 0; k < FZ; k++) for (let i = 0; i < FX; i++) {
-      if (i > 0 && i < FX - 1 && k > 0 && k < FZ - 1 && j < FY - 1) continue;
-      const g = at(i, j, k);
-      if (cells[g] === DEEP) { cells[g] = OUT; push(g); }
+    {
+      const seeds = [];
+      for (let j = 0; j < FY; j++) for (let k = 0; k < FZ; k++) for (let i = 0; i < FX; i++) {
+        if (i > 0 && i < FX - 1 && k > 0 && k < FZ - 1 && j < FY - 1) continue;
+        const g = at(i, j, k);
+        if (cells[g] === DEEP) seeds.push(g);
+      }
+      spanFill(cells, FX, FY, FZ, DEEP, OUT, seeds, seeds.length);
     }
     // Neighbours without bounds checks: every cell on the sides and top of the grid is outside by now
     // (the triangles never mark them), so a step off one row lands on another such cell, and a step
     // past either end of the array reads undefined - never DEEP. (Below the ground: past the start.)
     const N6 = [1, -1, FX, -FX, SY, -SY];
-    while (qn) {
-      const g = pop();
-      for (let d = 0; d < 6; d++) { const h = g + N6[d]; if (cells[h] === DEEP) { cells[h] = OUT; push(h); } }
-    }
     tick(0.4);
     tg.push(Date.now() - t0);
 
@@ -282,9 +340,10 @@ function makeModelFitLib(triBox) {
     //    cells is THIN (a sheet or a pole thinner than a cell)
     // (cells inside, on the surface and next to it are never on the grid's edge: same unchecked steps)
     qh = qn = 0;
+    // (the first layer, touching the surface, is SEAL)
     for (let g = 0; g < cells.length; g++) {
       if (cells[g] !== SURF) continue;
-      for (let d = 0; d < 6; d++) { const h = g + N6[d]; if (cells[h] === DEEP) { cells[h] = SHELL; push(h); } }
+      for (let d = 0; d < 6; d++) { const h = g + N6[d]; if (cells[h] === DEEP) { cells[h] = SEAL; push(h); } }
     }
     // (breadth first, a layer at a time: Q layers in all)
     for (let layer = 1; layer < Q; layer++) {
@@ -295,19 +354,24 @@ function makeModelFitLib(triBox) {
     }
     qh = qn = 0;
     tg.push(Date.now() - t0);
-    // surface near inside: not thin (2 steps through surface cells from any inside cell)
+    // surface near inside: not thin (3 steps through surface cells from any inside cell - the corner cells
+    // of a box's surface band are 3 steps out)
     const near = new Uint8Array(cells.length >> 3 || 1);   // bit set: surface cell close to the inside
     const mark = g => { near[g >> 3] |= 1 << (g & 7); };
     const marked = g => near[g >> 3] & (1 << (g & 7));
     qh = qn = 0;
+    // (from the surface side: a surface cell with an inside cell next to it - far fewer than inside cells)
     for (let g = 0; g < cells.length; g++) {
-      if (cells[g] !== SHELL && cells[g] !== DEEP) continue;
-      for (let d = 0; d < 6; d++) { const h = g + N6[d]; if (cells[h] === SURF && !marked(h)) { mark(h); push(h); } }
+      if (cells[g] !== SURF) continue;
+      for (let d = 0; d < 6; d++) { const c = cells[g + N6[d]]; if (c === SHELL || c === DEEP || c === SEAL) { mark(g); push(g); break; } }
     }
-    while (qn) {
-      const g = pop();
-      for (let d = 0; d < 6; d++) { const h = g + N6[d]; if (cells[h] === SURF && !marked(h)) mark(h); }
+    for (let step = 2; step <= 3; step++) {
+      for (let m = qn; m > 0; m--) {
+        const g = pop();
+        for (let d = 0; d < 6; d++) { const h = g + N6[d]; if (cells[h] === SURF && !marked(h)) { mark(h); push(h); } }
+      }
     }
+    qh = qn = 0;
     let wanted = 0;
     for (let g = 0; g < cells.length; g++) {
       if (cells[g] === SURF && !marked(g)) cells[g] = THIN;
@@ -323,10 +387,34 @@ function makeModelFitLib(triBox) {
     tick(0.5);
     tg.push(Date.now() - t0);
 
+    // 3b. All shapes: how much of each surface cell is inside the model, in eighths (into pDir): from the
+    //     nearest triangle's plane - the side of it that is inside is the one where, a step or two along
+    //     its normal, the cells are inside (or, the other way, outside)
+    const frac = pDir;
+    if (planes) {
+      const inner = c => c === DEEP || c === SHELL || c === SEAL, outer = c => c >= OUT;
+      for (let g = 0; g < cells.length; g++) {
+        if (cells[g] !== SURF) continue;
+        const code = pDir[g], dir = (code & 31) - 1, w = 1 + (code >> 5) * 0.7321 / 7, d = pDist[g] / 64;
+        let side = 0;
+        if (dir >= 0) {
+          const [dx, dy, dz] = STEP26[dir];
+          for (let m = 1; m <= 3 && !side; m++) {
+            const fw = g + m * (dx + dy * SY + dz * FX), bw = g - m * (dx + dy * SY + dz * FX);
+            const a = fw >= 0 && fw < cells.length ? cells[fw] & 7 : OUT, b = bw >= 0 && bw < cells.length ? cells[bw] & 7 : OUT;
+            if (inner(a) || outer(b)) side = 1; else if (inner(b) || outer(a)) side = -1;
+          }
+        }
+        const f = side ? 0.5 + side * d / w : 0.5;
+        frac[g] = f <= 0 ? 0 : f >= 1 ? 8 : Math.round(f * 8);
+      }
+    }
+
     // 4. the surface, per unit cell, and which way it faces (towards the outside cells around it)
+    // (All shapes only: they start the other parts' candidates - Blocks only has its base alone)
     const units = [];   // [ux, uy, uz, nx, ny, nz, thin]
-    const seenU = new Uint8Array(NX * NY * NZ);
-    for (let g = 0; g < cells.length; g++) {
+    const seenU = new Uint8Array(planes ? NX * NY * NZ : 0);
+    for (let g = 0; planes && g < cells.length; g++) {
       const c = cells[g] & 7;
       if (c !== SURF && c !== THIN) continue;
       const i = g % FX, k = Math.floor(g / FX) % FZ, j = Math.floor(g / SY);
@@ -349,7 +437,7 @@ function makeModelFitLib(triBox) {
           for (let i = (ux - 1) * Q; i < (ux + 2) * Q; i += step) {
             const c = i < 0 || i >= FX || j >= FY || k < 0 || k >= FZ ? OUT : cells[at(i, j, k)] & 7;
             if (c === THIN) thin++;
-            if (c === SHELL || c === DEEP) inner++;
+            if (c === SHELL || c === DEEP || c === SEAL) inner++;
             if (c < OUT) continue;
             no++;
             sx += i + step / 2 - cx; sz += k + step / 2 - cz;
@@ -380,10 +468,7 @@ function makeModelFitLib(triBox) {
     function estimate(o, px, py, pz) {
       const base = at(px * Q, py * Q, pz * Q);
       let g = 0;
-      for (let q = 0; q < o.probe.length; q++) {
-        const c = o.probe[q], b = cells[base + o.off[c]], cv = b >> 3 > 8 ? 8 : b >> 3, val = VAL[b & 7];
-        if (val) { const nc = cv + o.f[c] > 8 ? 8 : cv + o.f[c]; g += val * (nc - cv); }
-      }
+      for (let q = 0; q < o.probe.length; q++) { const c = o.probe[q]; g += cellValue(base + o.off[c], o.f[c]); }
       return g * norm * o.n / o.probe.length;
     }
     const norm = 1 / (16 * Q * Q * Q);
@@ -399,29 +484,30 @@ function makeModelFitLib(triBox) {
       const cv = b >> 3 > full ? full : b >> 3, nc = cv + f > full ? full : cv + f;
       LUT[b << 4 | f] = (cls === OUT || cls === NEAR ? VAL[cls] * Math.max(f, 4) : VAL[cls] * (nc - cv) * k) - (cv >= full && cls < OUT ? OVERLAP * f : 0);
     }
-    // Placing flat boxes first (Blocks lying flat, as "Blocks only" lays them), only where they fit
-    // cleanly: nothing outside, no overlap. A flat face then gets flat parts in one colour, and the shaped
-    // parts only follow what Blocks can't. (Not Blocks on their side: stacked 4 high from wherever the
-    // first one fell they leave gaps, and they clash with the next face's at every corner.)
-    const STRICT = new Float32Array(256 * 16);
-    for (let i = 0; i < STRICT.length; i++) {
-      const b = i >> 4, f = i & 15, cls = b & 7;
-      STRICT[i] = !f ? 0 : cls >= OUT || b >> 3 > 0 ? -1e6 : LUT[i];
-    }
-    // the last round fills what is still bare with Blocks on the grid, as "Blocks only" would (a little
-    // outside is better there than a hole)
-    const FILL = new Float32Array(256 * 16), VAL_FILL = [0, 2, 0, 3, -2, -1, -1, 0];
+    // All shapes, the parts after the base: inside cells +2 per eighth covered, sticking out -10 (and at
+    // least half a cell's worth), next to the surface -6; a surface cell: what the part covers of its
+    // inside share +2, past it -6 (taken as covered from the inside out: the parts tried there have a face
+    // turned the way the surface faces); covering what is covered already (the base, or its inside) -0.2
+    const DETAIL = new Float32Array(256 * 16), VAL_DETAIL = [2, 2, 0, 0, 2, -10, -6, -3], K_OUT = 6;
     for (let b = 0; b < 256; b++) for (let f = 1; f <= 8; f++) {
       const cls = b & 7, cv = b >> 3 > 8 ? 8 : b >> 3, nc = cv + f > 8 ? 8 : cv + f;
-      FILL[b << 4 | f] = VAL_FILL[cls] * (cls >= OUT ? f : nc - cv) - (cv >= 8 && cls < OUT ? OVERLAP * f : 0);
+      DETAIL[b << 4 | f] = (cls >= OUT ? VAL_DETAIL[cls] * Math.max(f, 4) : VAL_DETAIL[cls] * (nc - cv)) - OVERLAP * (cv + f - nc);
     }
+    const SURF_LUT = new Float32Array(9 * 32 * 16);   // [inside eighths][covered][more]
+    for (let fr = 0; fr <= 8; fr++) for (let cv0 = 0; cv0 < 32; cv0++) for (let f = 1; f <= 8; f++) {
+      const cv = cv0 > 8 ? 8 : cv0, top = cv + f > 8 ? 8 : cv + f;
+      const ins = Math.max(0, Math.min(top, fr) - Math.min(cv, fr)), outs = Math.max(0, top - Math.max(cv, fr));
+      SURF_LUT[(fr * 32 + cv0) * 16 + f] = 2 * ins - K_OUT * outs - OVERLAP * (cv + f - top);
+    }
+    const cellValue = (g, f) => {
+      const b = cells[g];
+      return lut === DETAIL && (b & 7) === SURF ? SURF_LUT[(frac[g] * 32 + (b >> 3)) * 16 + f] : lut[b << 4 | f];
+    };
     let lut = LUT;
     for (const o of orients) {
       // offset and fill of each cell in one number: offset × 16 + eighths filled
       o.of = new Int32Array(o.n);
-      let full = 1;
-      for (let c = 0; c < o.n; c++) { o.of[c] = o.off[c] * 16 + o.f[c]; if (o.f[c] < 8) full = 0; }
-      o.box = full && o.max[1] - o.min[1] + 1 === Q && o.n === (o.max[0] - o.min[0] + 1) * Q * (o.max[2] - o.min[2] + 1);
+      for (let c = 0; c < o.n; c++) o.of[c] = o.off[c] * 16 + o.f[c];
     }
     function gain(o, px, py, pz) {
       const base = at(px * Q, py * Q, pz * Q), f = o.f;
@@ -429,29 +515,25 @@ function makeModelFitLib(triBox) {
       let g = 0;
       if (inside) {
         const of = o.of;
-        for (let c = 0; c < of.length; c++) { const x = of[c]; g += lut[cells[base + (x >> 4)] << 4 | (x & 15)]; }
+        if (lut === DETAIL) for (let c = 0; c < of.length; c++) { const x = of[c]; g += cellValue(base + (x >> 4), x & 15); }
+        else for (let c = 0; c < of.length; c++) { const x = of[c]; g += lut[cells[base + (x >> 4)] << 4 | (x & 15)]; }
         return g * norm;
       }
-      if (lut === STRICT) return -1;   // (partly off the grid: never clean)
       // (partly off the grid: cells past it are outside)
       for (let c = 0; c < o.n; c++) {
         const i = px * Q + o.d[c * 3], j = py * Q + o.d[c * 3 + 1], k = pz * Q + o.d[c * 3 + 2];
-        g += i < 0 || i >= FX || j < 0 || j >= FY || k < 0 || k >= FZ ? LUT[OUT << 4 | f[c]] : lut[cells[at(i, j, k)] << 4 | f[c]];
+        g += i < 0 || i >= FX || j < 0 || j >= FY || k < 0 || k >= FZ ? lut[OUT << 4 | f[c]] : cellValue(at(i, j, k), f[c]);
       }
       return g * norm;
     }
-    /** What taking a placed part out would lose (the value only it covers, less the overlap it adds). */
+    /** A cell that must end up covered (at least half): the layer just under the surface, thin surface. */
+    const mustCover = (g, cls) => cls === THIN || cls === SEAL;
+    /** What taking a placed part out would lose: its gain, were it placed again now (as the greedy values it). */
     function loss(o, px, py, pz) {
-      let g = 0;
-      for (let c = 0; c < o.n; c++) {
-        const i = px * Q + o.d[c * 3], j = py * Q + o.d[c * 3 + 1], k = pz * Q + o.d[c * 3 + 2];
-        if (i < 0 || i >= FX || j < 0 || j >= FY || k < 0 || k >= FZ) { g += VAL[OUT] * o.f[c]; continue; }
-        const b = cells[at(i, j, k)], cls = b & 7, all = b >> 3, rest = all - o.f[c], val = VAL[cls];
-        const a = all > 8 ? 8 : all, r = rest > 8 ? 8 : rest < 0 ? 0 : rest;
-        if (val) g += val * (a - r);
-        if (r >= 8 && cls < OUT) g -= OVERLAP * o.f[c];
-      }
-      return g * norm;
+      place(o, px, py, pz, -1);
+      const g = gain(o, px, py, pz);
+      place(o, px, py, pz);
+      return g;
     }
     function place(o, px, py, pz, sign = 1) {
       for (let c = 0; c < o.n; c++) {
@@ -498,15 +580,9 @@ function makeModelFitLib(triBox) {
     const KEEP = 8, bestG = new Float32Array(nU * KEEP), bestO = new Int32Array(nU * KEEP), bestP = new Int32Array(nU * KEEP), bestN = new Uint8Array(nU);
     const bestMin = new Float32Array(nU);   // the weakest kept, once KEEP are kept
     let considered = 0, unit = 0;
-    // (boxes first: on the model's block grid across - as "Blocks only" lays them - so that equal boxes
-    // tile a flat face instead of the first one placed off the grid blocking the rest)
-    const W = 4 * Q, onGrid = (o, px, pz) => (o.max[0] - o.min[0] + 1 !== W || ((px - P) * Q + o.min[0]) % W === 0)
-      && (o.max[2] - o.min[2] + 1 !== W || ((pz - P) * Q + o.min[2]) % W === 0);
-    let firstRound = false;   // (Blocks only, on the grid: the first round and the last)
     const consider = (oi, px, py, pz) => {
       const o = orients[oi];
       if (py + o.minTileY < 0) return;                       // the game refuses parts below the ground
-      if (firstRound && !onGrid(o, px, pz)) return;
       if (px < -8 || py < 0 || pz < -8 || px >= NX + 8 || py >= NY + 8 || pz >= NZ + 8) return;
       const p = (py * PZ + pz + 8) * PX + px + 8;
       if (seenP[p]) return;
@@ -517,7 +593,7 @@ function makeModelFitLib(triBox) {
       // (a quick estimate first: far below what is needed - or below this unit's weakest kept
       // candidate - the full sum is skipped)
       const min = Math.max(LAMBDA, 0.15 * o.vol), full = bestN[unit] === KEEP;
-      if (!firstRound && o.n > 24 && !o.thin && px * Q + o.min[0] >= 0 && px * Q + o.max[0] < FX && py * Q + o.max[1] < FY && py * Q + o.min[1] >= 0
+      if (o.n > 24 && !o.thin && px * Q + o.min[0] >= 0 && px * Q + o.max[0] < FX && py * Q + o.max[1] < FY && py * Q + o.min[1] >= 0
         && pz * Q + o.min[2] >= 0 && pz * Q + o.max[2] < FZ) {
         const e = estimate(o, px, py, pz);
         if (e < 0.5 * min || (full && e < 0.6 * bestMin[unit])) return;
@@ -534,40 +610,166 @@ function makeModelFitLib(triBox) {
       bestG[b + slot] = g; bestO[b + slot] = oi; bestP[b + slot] = p;
       if (bestN[unit] === KEEP) { let m = bestG[b]; for (let s = 1; s < KEEP; s++) if (bestG[b + s] < m) m = bestG[b + s]; bestMin[unit] = m; }
     };
-    // Rounds: candidates for the surface units, then the greedy; then again, only for the units where
-    // something is still uncovered (the first round's candidates were the best for a bare model - once
-    // the big parts are in, the gaps they leave need small parts nobody asked for before)
-    const active = new Uint8Array(nU).fill(1), placed = [], placedKeys = new Set();
+    const placed = [], placedKeys = new Set();
     let total = 0, rechecks = 0;
     times.candidates = 0; times.greedy = 0;
-    const boxes = orients.some(o => o.box);
-    const LAST = 4;
-    for (let round = boxes ? 0 : 1; round <= (boxes ? LAST : LAST - 1); round++) {
+
+    // 6. the base: Blocks, turned any of their three ways, at any whole unit, on the model's unit cells. A
+    //    unit cell is solid when at least half of it is inside the model (surface cells count half), or it
+    //    holds thin surface or the layer touching the surface: then the base alone seals the model (every
+    //    path from outside into it crosses that layer). Every solid unit cell next
+    //    to a non-solid one (the base's shell) gets covered: first by Blocks lying wholly in the solid, the
+    //    one covering most still-bare shell cells first; then each cell left by the Block that sticks out
+    //    least. (Blocks may overlap - "block mixing" - so they follow the model to the unit.)
+    const tb0 = Date.now();
+    const blockOr = [];
+    orients.forEach((o, i) => { if (o.id === BLOCK_ID) blockOr.push(i); });
+    const blocksOnly = blockOr.length === NO;
+    const thr = job.baseShare ?? 0.5, Q3 = Q * Q * Q;
+    const solid = new Uint8Array(NU);   // 1: solid; | 2: a shell cell not covered yet ("need")
+    {
+      // (one pass over the fine cells in order: inside counts 2, surface 1; seal and thin as flags 32 / 64)
+      const wU = new Uint8Array(NU), uxOf = new Int32Array(FX);
+      for (let i = 0; i < FX; i++) uxOf[i] = Math.floor(i / Q);
+      let g = 0;
+      for (let j = 0; j < FY; j++) for (let k = 0; k < FZ; k++) {
+        const ub = (Math.floor(j / Q) * NZ + Math.floor(k / Q)) * NX;
+        for (let i = 0; i < FX; i++, g++) {
+          const c = cells[g] & 7;
+          if (c >= OUT) continue;
+          const u = ub + uxOf[i];
+          if (c === DEEP || c === SHELL) wU[u] += 2; else if (c === SURF) wU[u]++; else if (c === SEAL) { wU[u] += 2; solid[u] |= 32; } else solid[u] |= 64;
+        }
+      }
+      const full = thr * 2 * Q3;
+      for (let u = 0; u < NU; u++) {
+        const f = solid[u];
+        solid[u] = f & 64 ? 2 : f & 32 || wU[u] >= full ? 1 : wU[u] ? 4 : 0;   // (4: some surface - maybe a bridge, below)
+      }
+    }
+    // A thin sheet or rod growing out of a thick part: its unit cells close to the thick part are neither
+    // thin nor half full - solid too when they touch both (else the sheet would come off)
+    for (let u = 0; u < NU; u++) {
+      if (solid[u] !== 4) continue;
+      const ux = u % NX, uz = Math.floor(u / NX) % NZ, uy = Math.floor(u / (NX * NZ));
+      let th = 0, fat = 0;
+      for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+        const x = ux + dx, y = uy + dy, z = uz + dz;
+        if (x < 0 || y < 0 || z < 0 || x >= NX || y >= NY || z >= NZ) continue;
+        const sv = solid[(y * NZ + z) * NX + x];
+        if (sv === 2) th = 1; else if (sv === 1) fat = 1;
+      }
+      solid[u] = th && fat ? 3 : 0;
+    }
+    for (let u = 0; u < NU; u++) solid[u] = solid[u] ? 1 : 0;
+    const uAt = (x, y, z) => (y * NZ + z) * NX + x;
+    // (below the ground counts as solid: a face on the ground is closed by it)
+    const solidAt = (x, y, z) => y < 0 || (x >= 0 && x < NX && z >= 0 && z < NZ && y < NY && (solid[uAt(x, y, z)] & 1) === 1);
+    const shellList = [], NXZ = NX * NZ;
+    for (let uy = 0, u = 0; uy < NY; uy++) for (let uz = 0; uz < NZ; uz++) for (let ux = 0; ux < NX; ux++, u++) {
+      if (!solid[u]) continue;
+      // (solid is 0, 1, or 3 for a shell cell found already: all solid but 0)
+      if (ux + 1 >= NX || !solid[u + 1] || ux < 1 || !solid[u - 1] || uz + 1 >= NZ || !solid[u + NX] || uz < 1 || !solid[u - NX]
+        || uy + 1 >= NY || !solid[u + NXZ] || (uy > 0 && !solid[u - NXZ])) {
+        solid[u] = 3; shellList.push(u);
+        continue;
+      }
+      // the inside of the base is closed by its shell: nothing there needs covering (marked as covered)
+      if (Q === 1) { const cv = (cells[u] >> 3) + 8; cells[u] = (cells[u] & 7) | (cv > 31 ? 31 : cv) << 3; continue; }   // (one cell per unit)
+      for (let j = uy * Q; j < uy * Q + Q; j++) for (let k = uz * Q; k < uz * Q + Q; k++) for (let i = ux * Q; i < ux * Q + Q; i++) {
+        const g = at(i, j, k), cv = (cells[g] >> 3) + 8;
+        cells[g] = (cells[g] & 7) | (cv > 31 ? 31 : cv) << 3;
+      }
+    }
+    // the Blocks' turns as unit boxes (from the part's grid point: lo, size)
+    const bBox = blockOr.map(oi => { const o = orients[oi]; return { oi, lo: o.min.map(m => Math.floor(m / Q)), sz: o.min.map((m, a) => Math.round((o.max[a] + 1 - m) / Q)), minTileY: o.minTileY }; });
+    /** A Block box with its low corner at (cx, cy, cz): [non-solid cells in it, bare shell cells in it], or null if it can't go there. */
+    const boxStat = (b, cx, cy, cz) => {
+      if (cx < 0 || cz < 0 || cy < 0 || cx + b.sz[0] > NX || cy + b.sz[1] > NY || cz + b.sz[2] > NZ) return null;
+      if (cy - b.lo[1] + b.minTileY < 0) return null;   // (the game refuses parts below the ground)
+      let spill = 0, bare = 0;
+      for (let y = cy; y < cy + b.sz[1]; y++) for (let z = cz; z < cz + b.sz[2]; z++) for (let x = cx; x < cx + b.sz[0]; x++) {
+        const sv = solid[uAt(x, y, z)];
+        if (!sv) spill++; else if (sv & 2) bare++;
+      }
+      return [spill, bare];
+    };
+    const placeBox = (b, cx, cy, cz) => {
+      const px = cx - b.lo[0], py = cy - b.lo[1], pz = cz - b.lo[2];
+      place(orients[b.oi], px, py, pz);
+      placed.push(b.oi, px, py, pz);
+      placedKeys.add(b.oi * 1e9 + (py * PZ + pz + 8) * PX + px + 8);
+      for (let y = cy; y < cy + b.sz[1]; y++) for (let z = cz; z < cz + b.sz[2]; z++) for (let x = cx; x < cx + b.sz[0]; x++) solid[uAt(x, y, z)] &= 1;
+    };
+    /** How snug a Block box sits: non-solid cells against its faces (0-48). Equal Blocks go snuggest first,
+     *  so they start from the model's edges and tile a face instead of leaving strips between them. */
+    const contact = (b, cx, cy, cz) => {
+      let n = 0;
+      const [sx, sy, sz] = b.sz;
+      for (let y = cy; y < cy + sy; y++) for (let z = cz; z < cz + sz; z++) n += !solidAt(cx - 1, y, z) + !solidAt(cx + sx, y, z);
+      for (let x = cx; x < cx + sx; x++) for (let z = cz; z < cz + sz; z++) n += !solidAt(x, cy - 1, z) + !solidAt(x, cy + sy, z);
+      for (let x = cx; x < cx + sx; x++) for (let y = cy; y < cy + sy; y++) n += !solidAt(x, y, cz - 1) + !solidAt(x, y, cz + sz);
+      return n;
+    };
+    // clean Blocks (nothing sticking out), by bare shell cells covered: buckets 1-64 (each entry: key × 64 +
+    // snugness, sorted so the snuggest comes off the end first), re-checked lazily
+    const buckets = [];
+    const seenB = new Uint8Array(Math.ceil(bBox.length * NU / 8));   // (bit set: box positions tried)
+    for (const u of shellList) {
+      const ux = u % NX, uz = Math.floor(u / NX) % NZ, uy = Math.floor(u / (NX * NZ));
+      for (let bi = 0; bi < bBox.length; bi++) {
+        const b = bBox[bi];
+        for (let dy = 0; dy < b.sz[1]; dy++) for (let dz = 0; dz < b.sz[2]; dz++) for (let dx = 0; dx < b.sz[0]; dx++) {
+          const cx = ux - dx, cy = uy - dy, cz = uz - dz, key = bi * NU + uAt(cx, cy, cz);
+          if (cx < 0 || cy < 0 || cz < 0 || seenB[key >> 3] & 1 << (key & 7)) continue;
+          seenB[key >> 3] |= 1 << (key & 7);
+          const st = boxStat(b, cx, cy, cz);
+          if (!st || st[0] || !st[1]) continue;
+          (buckets[st[1]] ??= []).push(key * 64 + contact(b, cx, cy, cz));
+        }
+      }
+    }
+    for (const list of buckets) if (list) list.sort((a, b) => a % 64 - b % 64);
+    for (let sc = buckets.length - 1; sc > 0; sc--) {
+      const list = buckets[sc];
+      while (list && list.length) {
+        const e = list.pop(), key = Math.floor(e / 64), bi = Math.floor(key / NU), c = key - bi * NU, b = bBox[bi];
+        const cx = c % NX, cz = Math.floor(c / NX) % NZ, cy = Math.floor(c / (NX * NZ));
+        const bare = boxStat(b, cx, cy, cz)[1];
+        if (bare < sc) { if (bare) (buckets[bare] ??= []).push(e); continue; }
+        placeBox(b, cx, cy, cz);
+      }
+    }
+    // what is left: per bare shell cell, the Block sticking out least (then covering most)
+    for (const u of shellList) {
+      if (!(solid[u] & 2)) continue;
+      const ux = u % NX, uz = Math.floor(u / NX) % NZ, uy = Math.floor(u / (NX * NZ));
+      let best = null, bs = Infinity, bb = -1;
+      for (const b of bBox) for (let dy = 0; dy < b.sz[1]; dy++) for (let dz = 0; dz < b.sz[2]; dz++) for (let dx = 0; dx < b.sz[0]; dx++) {
+        const st = boxStat(b, ux - dx, uy - dy, uz - dz);
+        if (st && (st[0] < bs || (st[0] === bs && st[1] > bb))) { bs = st[0]; bb = st[1]; best = [b, ux - dx, uy - dy, uz - dz]; }
+      }
+      if (best) placeBox(...best);
+    }
+    const baseCount = placed.length / 4;
+    let baseOpen = 0;
+    for (const u of shellList) if (solid[u] & 2) baseOpen++;
+    times.base = Date.now() - tb0;
+    tick(0.65);
+    // 7. All shapes: the other parts where they fill the notches between the base's steps and the model's
+    //    surface without sticking out (they may overlap the base). Outside the base, a surface cell counts
+    //    as half inside; anything sticking out costs several times what it fills.
+    lut = DETAIL;
+    //    Rounds: candidates for the surface units, then the greedy; then again, only for the units where
+    //    something is still uncovered (the first round's candidates were the best for a bare model - once
+    //    the big parts are in, the gaps they leave need small parts nobody asked for before)
+    const active = new Uint8Array(nU).fill(1);
+    for (let round = 1; !blocksOnly && round <= 3; round++) {
     const tr = Date.now();
-    lut = !round ? STRICT : round === LAST ? FILL : LUT;
-    firstRound = !round || round === LAST;
     // one orientation at a time (positions already tried for it are skipped)
     for (let oi = 0; oi < NO; oi++) {
       const o = orients[oi];
-      if (firstRound) {
-        // flat boxes: on the block grid, the one holding each surface unit, or a unit up to 4 steps in
-        // from it (where the one at the surface would stick out: a face on a far side of the block grid
-        // marks the cells just past it)
-        if (!o.box) continue;
-        for (let u = 0; u < nU; u++) {
-          if (!active[u]) continue;
-          const nx_ = unitN[u * 4], ny_ = unitN[u * 4 + 1], nz_ = unitN[u * 4 + 2];
-          unit = u;
-          for (let m = 0; m <= 4; m++) {
-            const x = units[u * 3] - Math.round(m * nx_), y = units[u * 3 + 1] - Math.round(m * ny_), z = units[u * 3 + 2] - Math.round(m * nz_);
-            const cx = P * Q + W * Math.floor((x - P) * Q / W), cz = P * Q + W * Math.floor((z - P) * Q / W);
-            consider(oi, (cx - o.min[0]) / Q, y - o.min[1] / Q, (cz - o.min[2]) / Q);
-          }
-        }
-        for (const p of touched) seenP[p] = 0;
-        touched.length = 0;
-        continue;
-      }
+      if (o.id === BLOCK_ID) continue;
       for (const F of o.faces) {
         const ax = Math.abs(F.n[0]) > 0.99 ? 0 : Math.abs(F.n[1]) > 0.99 ? 1 : Math.abs(F.n[2]) > 0.99 ? 2 : -1;
         const sg = ax >= 0 ? Math.sign(F.n[ax]) : 0;
@@ -630,7 +832,8 @@ function makeModelFitLib(triBox) {
     // 8. take out parts that later ones made (nearly) redundant - oldest first (a part placed early, when
     //    every position looked alike, is the likeliest to be off the grid the rest settled on)
     let removed = 0;
-    for (let pi = 0; pi < placed.length; pi += 4) {
+    // (not the base: it seals the model)
+    for (let pi = baseCount * 4; pi < placed.length; pi += 4) {
       const o = orients[placed[pi]], px = placed[pi + 1], py = placed[pi + 2], pz = placed[pi + 3];
       if (loss(o, px, py, pz) > LAMBDA) continue;
       place(o, px, py, pz, -1);
@@ -642,6 +845,63 @@ function makeModelFitLib(triBox) {
       for (let pi = 0; pi < placed.length; pi += 4) if (placed[pi] >= 0) { for (let a = 0; a < 4; a++) placed[w + a] = placed[pi + a]; w += 4; }
       placed.length = w;
     }
+
+    // 8b. seal: every cell that must be covered (the layer under the surface, thin surface) and still
+    //     isn't gets the part that covers it with the least sticking out - whatever it costs, so that the
+    //     model has no holes. Candidates: every orientation, at every whole-unit place where one of its
+    //     cells (filled enough) lands on the open cell; a quick estimate first, the full sum for the best.
+    const tSeal = Date.now();
+    const par = (i, j, k) => ((j % Q) * Q + (k % Q)) * Q + (i % Q);
+    for (const o of orients) {
+      // the part's cells by where they fall within a unit (i, j, k mod Q): those can land on a given cell
+      const cnt = new Int32Array(Q3 + 1);
+      for (let c = 0; c < o.n; c++) cnt[par(((o.d[c * 3] % Q) + Q) % Q, ((o.d[c * 3 + 1] % Q) + Q) % Q, ((o.d[c * 3 + 2] % Q) + Q) % Q) + 1]++;
+      for (let p = 0; p < Q3; p++) cnt[p + 1] += cnt[p];
+      const fill = cnt.slice(), byPar = new Int32Array(o.n);
+      for (let c = 0; c < o.n; c++) byPar[fill[par(((o.d[c * 3] % Q) + Q) % Q, ((o.d[c * 3 + 1] % Q) + Q) % Q, ((o.d[c * 3 + 2] % Q) + Q) % Q)]++] = c;
+      o.parStart = cnt; o.byPar = byPar;
+    }
+    // (the base has sealed it already: this only catches a base that couldn't cover its shell)
+    const open = [];
+    for (let g = 0; g < cells.length && baseOpen; g++) { const b = cells[g]; if (b >> 3 < 4 && mustCover(g, b & 7)) open.push(g); }
+    const TOP = 12, topG = new Float64Array(TOP), topO = new Int32Array(TOP), topP = new Int32Array(TOP * 3);
+    let sealed = 0;
+    for (const g of open) {
+      const b0 = cells[g];
+      if (b0 >> 3 >= 4) continue;   // covered by a part placed for an earlier cell
+      const need = 4 - (b0 >> 3);
+      const ti = g % FX, tk = Math.floor(g / FX) % FZ, tj = Math.floor(g / SY), tp = par(ti % Q, tj % Q, tk % Q);
+      let nTop = 0;
+      for (let oi = 0; oi < NO; oi++) {
+        const o = orients[oi];
+        for (let s = o.parStart[tp]; s < o.parStart[tp + 1]; s++) {
+          const c = o.byPar[s];
+          if (o.f[c] < need) continue;
+          const px = (ti - o.d[c * 3]) / Q, py = (tj - o.d[c * 3 + 1]) / Q, pz = (tk - o.d[c * 3 + 2]) / Q;
+          if (py + o.minTileY < 0) continue;   // (the game refuses parts below the ground)
+          const inGrid = px * Q + o.min[0] >= 0 && px * Q + o.max[0] < FX && py * Q + o.min[1] >= 0 && py * Q + o.max[1] < FY && pz * Q + o.min[2] >= 0 && pz * Q + o.max[2] < FZ;
+          const e = inGrid ? estimate(o, px, py, pz) : gain(o, px, py, pz);
+          if (nTop === TOP && e <= topG[TOP - 1]) continue;
+          let w = nTop < TOP ? nTop++ : TOP - 1;
+          while (w > 0 && topG[w - 1] < e) { topG[w] = topG[w - 1]; topO[w] = topO[w - 1]; topP[w * 3] = topP[w * 3 - 3]; topP[w * 3 + 1] = topP[w * 3 - 2]; topP[w * 3 + 2] = topP[w * 3 - 1]; w--; }
+          topG[w] = e; topO[w] = oi; topP[w * 3] = px; topP[w * 3 + 1] = py; topP[w * 3 + 2] = pz;
+        }
+      }
+      let best = -1, bestG = -Infinity;
+      for (let t = 0; t < nTop; t++) {
+        const gg = gain(orients[topO[t]], topP[t * 3], topP[t * 3 + 1], topP[t * 3 + 2]);
+        if (gg > bestG) { bestG = gg; best = t; }
+      }
+      if (best < 0) continue;
+      const oi = topO[best], px = topP[best * 3], py = topP[best * 3 + 1], pz = topP[best * 3 + 2];
+      place(orients[oi], px, py, pz);
+      placed.push(oi, px, py, pz);
+      sealed++;
+      if ((sealed & 63) === 0) tick(0.95);
+    }
+    times.seal = Date.now() - tSeal;
+    let stillOpen = baseOpen;
+    for (const g of open) if (cells[g] >> 3 < 4) stillOpen++;
 
     // 9. colours: the shell voxels (1 unit) under the surface each part covers
     const shellAt = new Int32Array(NU);
@@ -699,7 +959,7 @@ function makeModelFitLib(triBox) {
       share[pi] = Math.round(255 * wc / (wc + wp || 1));
     }
     progress(1);
-    return { n, parts, rgb, share, Q, covered, wanted, outside, removed, candidates: total, considered, rechecks, times, debug: job.debug ? { units, unitN, cells, FX, FY, FZ } : null };
+    return { n, parts, rgb, share, Q, covered, wanted, outside, removed, sealed, stillOpen, base: baseCount, candidates: total, considered, rechecks, times, debug: job.debug ? { units, unitN, cells, FX, FY, FZ } : null };
   }
 
   return { quatMat, rotTile, rasterize, faces, prepareShapes, chooseQ, fit, LAMBDA };

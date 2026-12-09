@@ -14,7 +14,7 @@ import { texturedBox, gltfBox } from './model-gen.mjs';
 import {
   launch, openTool, openGame, setFields, toolClick, generate, kml, analyze, importTrack, drive,
   screenshot, topDownShot, samplePixels, gameThumbnail, gameClick, decodePng, sleep, OUT, UNIT_M,
-  screenCamera, project, toggleSpectator, leaveSpectator, cleanShot,
+  screenCamera, project, toggleSpectator, leaveSpectator, cleanShot, waitScreenRender,
 } from './lib.mjs';
 
 
@@ -85,8 +85,10 @@ function builderScenario(name, recipe, { fields = {}, random = null, expect = {}
       const code = await generate(tool, 'Generate Track Code');
       this.ts = await tool.evaluate(() => ({
         path: state.build.layout.path, collisions: state.build.layout.collisions.length,
-        parts: state.build.layout.parts.length + state.build.extraParts.length, recipe: document.getElementById('buildRecipe').value,
+        parts: state.build.layout.parts.length + state.build.extraParts.length + (state.build.scenery?.length || 0), recipe: document.getElementById('buildRecipe').value,
+        scenery: state.build.scenery?.length || 0, sceneryInfo: document.getElementById('buildSceneryInfo')?.textContent || '',
       }));
+      this.code = code;
       return code;
     },
     // the designed centre line, a hint for the bot (the editor's start block is at (0, 0); the game
@@ -331,6 +333,7 @@ const scenarios = [
       await sleep(300);
       // the camera that last drew a scene to the screen (the game keeps several cameras), read before
       // and after the photo: the car settles on its springs after spawning, so retry until it is still
+      await waitScreenRender(game);
       const camera = () => game.evaluate(() => {
         const c = [...window.__pt.renders.values()].filter(r => !r.target).sort((a, b) => b.frame - a.frame)[0].camera;
         c.updateMatrixWorld();
@@ -472,7 +475,8 @@ const scenarios = [
       await game.evaluate(() => { const c = [...window.__pt.renders.values()].filter(r => !r.target).sort((a, b) => b.frame - a.frame)[0].camera; c.position.z += 800; });
       const ctl = await look('top right from 800 m back', targets['top right']);
       notes.push(`control: top right from 800 m back (${Math.round(ctl.dist)} m) error ${ctl.err.toFixed(1)}`);
-      if (ctl.dist > far && ctl.err <= 100) fails.push(`control failed: the top right corner still looks drawn from ${Math.round(ctl.dist)} m, past the view distance - the test can't tell`);
+      // (drawn squares that far come out up to ~45 off white; the sky behind is blue, or a white cloud ~90 off)
+      if (ctl.dist > far && ctl.err <= 65) fails.push(`control failed: the top right corner still looks drawn from ${Math.round(ctl.dist)} m, past the view distance - the test can't tell`);
       return { info: `view distance ${far} m; ${notes.join('; ')}`, fails };
     },
   },
@@ -593,7 +597,7 @@ function texturedGLB() {
  */
 function modelScenario(name, { size, colourStyle, spin = 0, colour = null, textured = false, shapes = 'fit', sphere = false }) {
   return {
-    name, noDrive: true, skipReach: true, allowOverlap: shapes === 'fit',   // (shaped parts may overlap)
+    name, noDrive: true, skipReach: true, allowOverlap: true,   // (parts may overlap: "block mixing")
     async build(tool) {
       await tool.evaluate(() => switchMode('model'));
       let paths;
@@ -634,7 +638,7 @@ function modelScenario(name, { size, colourStyle, spin = 0, colour = null, textu
     check(a) {
       const fails = [], m = this.m;
       if (a.nParts !== m.n + 1) fails.push(`expected ${m.n} parts + 1 start, got ${a.nParts} parts`);
-      if (m.fit !== (shapes === 'fit')) fails.push(`built ${m.fit ? 'from all shapes' : 'from Blocks only'}, asked for ${shapes}`);
+      if (!m.fit) fails.push('built from flat Blocks on the block grid, not fitted to the unit');
       const got = {}, kinds = {};
       for (const p of a.parts) if (p.start == null) { got[p.color] = (got[p.color] || 0) + 1; kinds[p.name] = (kinds[p.name] || 0) + 1; }
       if (JSON.stringify(Object.entries(got).sort()) !== JSON.stringify(Object.entries(m.counts).sort())) fails.push(`colours in the game ${JSON.stringify(got)} ≠ editor ${JSON.stringify(m.counts)}`);
@@ -642,7 +646,8 @@ function modelScenario(name, { size, colourStyle, spin = 0, colour = null, textu
       const s = a.startPart, keys = a.parts.filter(p => p.start == null).map(p => [p.id, p.rot, p.axis, p.color, p.x - s.x, p.y - s.y, p.z - s.z].join()).sort();
       const diff = keys.filter((k, i) => k !== m.keys[i]);
       if (diff.length) fails.push(`${diff.length} parts differ from the editor's (e.g. game ${diff[0]} vs editor ${m.keys[keys.indexOf(diff[0])]})`);
-      if (shapes === 'fit' && sphere && Object.keys(kinds).length < 3) fails.push(`a sphere from all shapes used only ${JSON.stringify(kinds)}`);
+      if (shapes === 'blocks' && Object.keys(kinds).some(k => k !== 'Block')) fails.push(`Blocks only used ${JSON.stringify(kinds)}`);
+      if (shapes === 'fit' && sphere && Object.keys(kinds).length < 2) fails.push(`a sphere from all shapes used only ${JSON.stringify(kinds)}`);
       this.kinds = kinds;
       if ((colourStyle || textured) && !m.fromFile) fails.push(`the file's colours were not used (${m.info})`);
       if (textured && !/texture/.test(m.info)) fails.push(`the texture was not read (${m.info})`);
@@ -691,6 +696,265 @@ function modelScenario(name, { size, colourStyle, spin = 0, colour = null, textu
     },
   };
 }
+
+// ── Scenery ─────────────────────────────────────────────────────────────────
+/**
+ * Track Builder scenery: the game decodes the track plus every scenery block; none of them (by the game's own
+ * footprints) comes within 6 units of a column the track uses, at any height; they do not overlap each other
+ * (the runner's own check); and the bot still drives the track to the finish.
+ */
+function sceneryScenario(name, recipe, fields) {
+  const SCENERY_IDS = [29, 53, 71, 73];
+  return builderScenario('scenery: ' + name, recipe, {
+    fields,
+    expect: { 'byName.Block': v => v > 50 },
+    extra: {
+      async inGame(game, a) {
+        const fails = [], ts = this.ts;
+        const r = await game.evaluate((code, ids) => {
+          const { Track, partConfig } = window.__pt, scen = new Set(ids), track = new Set(), cols = [];
+          let n = 0;
+          Track.fromExportString(code).trackData.forEachPart((x, y, z, id, rot, axis) => {
+            const isScen = scen.has(id);
+            if (isScen) n++;
+            partConfig(id).tiles.rotated(rot, axis).forEach((tx, ty, tz) => { if (isScen) cols.push([x + tx, z + tz]); else track.add((x + tx) * 65536 + z + tz); });
+          });
+          let close = 0, nearest = Infinity;
+          for (const [x, z] of cols) for (let dx = -8; dx <= 8; dx++) for (let dz = -8; dz <= 8; dz++)
+            if (track.has((x + dx) * 65536 + z + dz)) { const d = Math.max(Math.abs(dx), Math.abs(dz)); if (d < nearest) nearest = d; if (d <= 6) close++; }
+          return { n, close, nearest };
+        }, this.code, SCENERY_IDS);
+        if (r.n !== ts.scenery) fails.push(`the builder made ${ts.scenery} scenery blocks, the game decoded ${r.n}`);
+        if (r.close) fails.push(`${r.close} scenery tiles are within 6 units of the track`);
+        return { info: `${ts.sceneryInfo} Nearest to the track: ${r.nearest === Infinity ? 'more than 8' : r.nearest} units`, fails };
+      },
+    },
+  });
+}
+
+// ── Track editor ────────────────────────────────────────────────────────────
+/**
+ * Track Editor: a track made with this site (Track Builder or KML) is loaded into the editor by its code,
+ * pictures and a model are added, and the result goes to the game: decoded with the same parts plus the
+ * added ones, none of them on the track's own tiles (the game's footprints), the checkpoint orders and the
+ * start unchanged; the map preview exactly as the editor predicts; the painting in view from the spawn in
+ * its colours; and the bot still drives it to the finish.
+ */
+function editorScenario(name, base, { preview = false, painting = false, model = false } = {}) {
+  const full = 'track editor: ' + name, b = base.kind === 'kml' ? kmlScenario(full, base.path) : builderScenario(full, base.recipe);
+  return {
+    name: full, skipReach: true, allowOverlap: true,   // (sky parts reach nothing; a model's parts overlap each other)
+    async build(tool) {
+      this.tool = tool;
+      if (base.kind === 'kml') await tool.evaluate(() => switchMode('kml'));
+      this.baseCode = await b.build.call(this, tool);
+      if (model) {
+        await tool.evaluate(() => switchMode('model'));
+        const f = path.join(OUT, 'model-box-editor.stl');
+        fs.writeFileSync(f, boxSTL('viscam').buf);
+        await (await tool.$('#modelUpload')).uploadFile(f);
+        await tool.waitForFunction(() => modelState.mesh && modelState.vox, { timeout: 120000 });
+        await setFields(tool, { modelSizeValue: 4, modelEnv: 'Summer' });
+        await tool.waitForFunction(() => modelState.vox && !modelState.pending && !modelState.workerBusy && modelState.layout.side === 4 && modelState.voxKey === modelKey(modelState.layout), { timeout: 120000, polling: 100 });
+      }
+      await tool.evaluate(() => switchMode('edit'));
+      await tool.evaluate(code => { $('editCode').value = code; return editLoadCode(code); }, this.baseCode);
+      const png = path.join(OUT, 'pixel-input.png');
+      fs.writeFileSync(png, Buffer.from((await tool.evaluate(drawTestPicture)).split(',')[1], 'base64'));
+      const add = async (input, type) => {
+        await (await tool.$(input)).uploadFile(png);
+        await tool.waitForFunction(t => EDIT.items.some(i => i.type === t), { timeout: 60000 }, type);
+      };
+      if (preview) await add('#editAddPreview', 'preview');
+      if (painting) await add('#editAddPainting', 'painting');
+      if (model) await tool.evaluate(() => editAddModel());
+      // (the track's name as the scenario's: the game lists it so, and refuses a second track of one name)
+      await tool.evaluate(n => { $('editTrackName').value = n; }, this.name);
+      const code = await generate(tool);
+      this.code = code;
+      this.e = await tool.evaluate(() => {
+        const th = editThumbnail(editAllLines(), EDIT.track.environment);
+        const p = EDIT.items.find(i => i.type === 'painting');
+        return {
+          trackParts: EDIT.track.parts.length, cpOrders: EDIT.track.cpOrders, start: EDIT.track.start, sun: EDIT.sun,
+          items: EDIT.items.map(i => ({ type: i.type, parts: i.lines.reduce((n, l) => n + (l.packed ? l.packed.length / 3 : l.points.length), 0), clash: editClashes(i), note: (EDIT.sel = EDIT.items.indexOf(i), editRenderSelected(), $('editItemNote').textContent) })),
+          thumb: { w: th.w, h: th.h, data: [...th.data] },
+          painting: p && { w: p.w, h: p.h, pixels: p.pixels, phi: p.px.phi, fog: p.fog, raised: p.spot.raised, back: p.spot.back, dist: p.spot.dist },
+          // the editor's footprints of every part, every turn (to compare with the game's)
+          tiles: PART_CATALOG.map(c => [c.id, [0, 1, 2, 3, 4, 5].map(a => [0, 1, 2, 3].map(r => Array.from(editPartTiles(c.id, r, a)).join()))]),
+        };
+      });
+      return code;
+    },
+    // the base track's centre line (the decoded start part anchors it, as for the base scenarios)
+    route(a) {
+      return base.kind === 'kml' ? routeFromTool(this.ts, a)
+        : this.ts.path.map(p => [(p.x + a.startPart.x) * UNIT_M, (p.z + a.startPart.z) * UNIT_M, (p.y + a.startPart.y) * UNIT_M]);
+    },
+    check(a) {
+      const fails = [], e = this.e, added = e.items.reduce((n, i) => n + i.parts, 0);
+      if (a.nParts !== e.trackParts + added) fails.push(`the track's ${e.trackParts} parts + ${added} added = ${e.trackParts + added}, the game decoded ${a.nParts}`);
+      const orders = [...new Set(a.checkpointOrders)].sort((x, y) => x - y);
+      if (orders.join() !== e.cpOrders.join()) fails.push(`checkpoint orders changed: ${e.cpOrders} → ${orders}`);
+      for (const i of e.items) if (i.clash) fails.push(`the editor reports ${i.clash} parts of the ${i.type} on the track`);
+      return fails;
+    },
+    async inGame(game, a, slug) {
+      const fails = [], notes = [], e = this.e;
+      // 0. the game's own export of the edited track (PolyTrack2) reads back in the editor part for part
+      const exp = await game.evaluate(code => {
+        const r = window.__pt.Track.fromExportString(code), parts = [];
+        r.trackData.forEachPart((x, y, z, id, rot, axis, color, cp, start) => parts.push({ id, x, y, z, rot, axis, color, cp, start }));
+        return { code: r.trackData.toExportString(r.trackMetadata), name: r.trackMetadata.name, parts };
+      }, this.code);
+      fs.writeFileSync(path.join(OUT, `game-export-${slug}.txt`), exp.code + '\n' + JSON.stringify({ name: exp.name, parts: exp.parts }));
+      const back = await this.tool.evaluate(async (code, want) => {
+        const t = await decodeTrack(code), k = p => [p.id, p.x, p.y, p.z, p.rot, p.axis, p.color, p.cp ?? '', p.start ?? ''].join(), w = new Set(want.map(k));
+        return { version: t.version, n: t.parts.length, same: t.parts.filter(p => w.has(k(p))).length };
+      }, exp.code, exp.parts);
+      if (!exp.code.startsWith('PolyTrack2') || back.version !== 2 || back.n !== exp.parts.length || back.same !== back.n) fails.push(`the game's own export (${exp.code.slice(0, 10)}): the editor read ${back.n} parts, ${back.same} as the game has them (of ${exp.parts.length})`);
+      else notes.push(`the game's PolyTrack2 export reads back in the editor (${back.n} parts)`);
+      // 1. footprints: the editor's turn of every part's tiles = the game's
+      const bad = await game.evaluate(list => {
+        const { partConfig } = window.__pt, out = [];
+        for (const [id, axes] of list) axes.forEach((rots, axis) => rots.forEach((mine, rot) => {
+          const t = []; partConfig(id).tiles.rotated(rot, axis).forEach((x, y, z) => t.push(x, y, z));
+          if (t.join() !== mine) out.push(`${id} axis ${axis} rot ${rot}`);
+        }));
+        return out;
+      }, e.tiles);
+      if (bad.length) fails.push(`${bad.length} part footprints turned differently from the game (${bad.slice(0, 3).join('; ')})`);
+      else notes.push(`footprints of all ${e.tiles.length} parts in all 24 turns = the game's`);
+      // 2. nothing added lands on the track's own tiles (the game's footprints; the start part anchors the shift)
+      const r = await game.evaluate((codeA, codeB) => {
+        const { Track, partConfig } = window.__pt;
+        const parts = code => { const out = []; Track.fromExportString(code).trackData.forEachPart((x, y, z, id, rot, axis, color, cp, start) => { const tl = []; partConfig(id).tiles.rotated(rot, axis).forEach((tx, ty, tz) => tl.push([x + tx, y + ty, z + tz])); out.push({ id, x, y, z, start, tl }); }); return out; };
+        const A = parts(codeA), B = parts(codeB), s0 = A.find(p => p.start != null), s1 = B.find(p => p.start != null);
+        const dx = s1.x - s0.x, dy = s1.y - s0.y, dz = s1.z - s0.z, occ = new Set(), own = new Set(A.map(p => [p.id, p.x + dx, p.y + dy, p.z + dz].join()));
+        for (const p of A) for (const [x, y, z] of p.tl) occ.add([x + dx, y + dy, z + dz].join());
+        let added = 0, clash = 0;
+        for (const p of B) { if (own.has([p.id, p.x, p.y, p.z].join())) continue; added++; if (p.tl.some(t => occ.has(t.join()))) clash++; }
+        return { added, clash, kept: B.length - added, base: A.length };
+      }, this.baseCode, this.code);
+      if (r.kept !== r.base) fails.push(`only ${r.kept} of the track's ${r.base} parts are where they were`);
+      if (r.clash) fails.push(`${r.clash} of the ${r.added} added parts are on the track's tiles (the game's footprints)`);
+      notes.push(`${r.base} track parts kept, ${r.added} added, ${r.clash} on the track`);
+      // 3. the map preview, as the game draws it, = the editor's
+      const thumb = await gameThumbnail(game, this.code);
+      let wrong = thumb.w !== e.thumb.w || thumb.h !== e.thumb.h ? -1 : 0;
+      if (!wrong) for (let i = 0; i < thumb.data.length; i += 4) if ([0, 1, 2, 3].some(k => thumb.data[i + k] !== e.thumb.data[i + k])) wrong++;
+      if (wrong) fails.push(wrong < 0 ? `map preview ${thumb.w}×${thumb.h}, the editor predicted ${e.thumb.w}×${e.thumb.h}` : `${wrong} map-preview pixels differ from the editor's prediction`);
+      else notes.push(`map preview ${thumb.w}×${thumb.h} = the editor's prediction`);
+      // 4. the painting from the spawn: in view, above the car, in its colours (the track's own gates may hide some)
+      if (e.painting) {
+        await game.evaluate(() => { window.__pt.scenes.clear(); window.__pt.renders.clear(); });
+        await gameClick(game, 'Play', { wait: 3500 });
+        await game.bringToFront();
+        await sleep(300);
+        const { img, cam } = await cleanShot(game, path.join(OUT, `${slug}-spawn-view.png`));
+        const d = [a.startPart.x - e.start.x, a.startPart.y - e.start.y, a.startPart.z - e.start.z];
+        let ok = 0, xs = [], ys = [];
+        for (const p of e.painting.pixels) {
+          const [sx, sy, depth] = project(cam, [(p.x + d[0]) * UNIT_M, (p.y + d[1]) * UNIT_M, (p.z + d[2]) * UNIT_M]);
+          xs.push(sx); ys.push(sy);
+          if (depth <= 0 || sx < 0 || sy < 0 || sx >= cam.w || sy >= cam.h) continue;
+          const got = samplePixels(img, sx, sy, 1).rgb;
+          if (Math.max(...got.map((v, k) => Math.abs(v - p.rgb[k]))) <= 30) ok++;
+        }
+        const n = e.painting.pixels.length, share = ok / n;
+        const box = `x ${Math.round(Math.min(...xs))}..${Math.round(Math.max(...xs))}, y ${Math.round(Math.min(...ys))}..${Math.round(Math.max(...ys))} of ${cam.w}×${cam.h}`;
+        notes.push(`painting from the spawn (${Math.round(e.painting.dist)} units away${e.painting.raised ? `, raised ${e.painting.raised} over the track` : ''}${e.painting.back ? `, ${e.painting.back} farther back to show whole` : ''}): ${box}, ${Math.round(share * 100)} % of its pixels in their colours (sun ${e.painting.phi}° off its face)`);
+        if (Math.min(...xs) < 0 || Math.max(...xs) > cam.w || Math.min(...ys) < 0) fails.push(`the painting is not fully in view from the spawn (${box})`);
+        if (Math.max(...ys) > cam.h * 0.62) fails.push(`the painting reaches down behind the car (${box})`);
+        if (share < 0.7) fails.push(`only ${Math.round(share * 100)} % of the painting's pixels show in their colours from the spawn`);
+        // back to the track's page, for the drive
+        for (let i = 0; i < 8; i++) {
+          const bs = await game.evaluate(() => [...document.querySelectorAll('#ui button')].filter(b => b.offsetParent && !b.disabled).map(b => b.innerText.trim().replace(/\s+/g, ' ')));
+          if (bs.includes('Play')) break;
+          const mine = bs.find(t => t.startsWith(this.name));
+          if (mine) await gameClick(game, mine, { exact: true, wait: 1200 });
+          else if (bs.includes('Exit')) await gameClick(game, 'Exit', { exact: true, wait: 1200 });
+          else { await game.keyboard.press('Escape'); await sleep(800); }
+        }
+      }
+      return { info: notes.join('; '), fails };
+    },
+  };
+}
+
+// ── The site's test tracks (js/test-tracks-data.js): every track the bot drove, with its run ────────
+const TT_FILE = path.join(import.meta.dirname, '../../js/test-tracks-data.js');
+const testTracks = new Map();
+try {
+  const src = fs.readFileSync(TT_FILE, 'utf8');
+  for (const t of JSON.parse(src.slice(src.indexOf('['), src.lastIndexOf(']') + 1))) testTracks.set(t.scenario, t);
+} catch { /* none yet */ }
+function saveTestTracks() {
+  const names = new Set(scenarios.filter(s => !s.noDrive).map(s => s.name));
+  const list = [...testTracks].filter(([k]) => names.has(k)).map(([scenario, t]) => ({ scenario, ...t }))
+    .sort((a, b) => scenarios.findIndex(s => s.name === a.scenario) - scenarios.findIndex(s => s.name === b.scenario));
+  fs.writeFileSync(TT_FILE, '// Written by tests/polytrack/run.mjs (do not edit): the test tracks the bot drove in the real game, with\n'
+    + '// its runs as the game keeps them (local records) - the "Test tracks" tab lists them.\n'
+    + 'const TEST_TRACKS = [\n' + list.map(t => '  ' + JSON.stringify(t)).join(',\n') + '\n];\n');
+}
+/** The game's local record of the track (after a finish): { id, name, frames, recording, deterministic }. */
+async function gameRecord(game, code) {
+  return game.evaluate(code => {
+    const r = window.__pt.Track.fromExportString(code), id = r.trackData.getId();
+    const k = Object.keys(localStorage).find(k => k.startsWith('polytrack_v5_prod_record_') && k.endsWith('_' + id));
+    const v = k && JSON.parse(localStorage.getItem(k));
+    return v ? { id, name: r.trackMetadata.name, frames: v.frames, recording: v.recording, deterministic: k.includes('_default_') } : null;
+  }, code);
+}
+
+async function checkReplayLine(browser) {
+  const src = fs.readFileSync(path.join(import.meta.dirname, '../../js/tests-mode.js'), 'utf8');
+  const { replayLine } = new Function('CODE_MAKERS', src + '\nreturn { replayLine };')({});
+  const tracks = [...testTracks.values()].filter(t => t.finished && t.recording);
+  if (!tracks.length) return { info: '', fails: ['no finished test tracks to check'] };
+  const ctx = await browser.createBrowserContext();
+  try {
+    const g = await openGame(ctx);
+    const buttons = () => g.evaluate(() => [...document.querySelectorAll('#ui button')].filter(b => b.offsetParent !== null).map(b => (b.disabled ? '(off) ' : '') + b.innerText.trim().replace(/\s+/g, ' ')));
+    const line = replayLine(tracks);
+    await g.evaluate(line).catch(() => {});   // (ends with the reload)
+    await sleep(3000);
+    await g.waitForFunction(() => [...document.querySelectorAll('#ui button')].some(b => b.offsetParent && /^(Import|Play|Exit)$/.test(b.innerText.trim())), { timeout: 60000 }).catch(() => {});
+    // (a fresh profile starts on the first official track: leave it)
+    for (let i = 0; i < 8; i++) {
+      const bs = await buttons();
+      if (bs.some(b => /Custom tracks/.test(b))) break;
+      const next = ['Exit', 'Play', 'Back'].find(b => bs.includes(b));
+      if (next) await gameClick(g, next, { exact: true, wait: 1200 }); else { await g.keyboard.press('Escape'); await sleep(800); }
+    }
+    await gameClick(g, 'Custom tracks', { wait: 1500 });
+    // (the list comes in pages: < 1 2 3 >)
+    const listed = [], fails = [];
+    let first = await buttons();
+    for (let p = 0; p < 20; p++) {
+      const bs = await buttons();
+      listed.push(...bs);
+      if (!bs.includes('>')) break;
+      await gameClick(g, '>', { exact: true, wait: 800 });
+    }
+    for (let p = 0; p < 20 && (await buttons()).includes('<'); p++) await gameClick(g, '<', { exact: true, wait: 800 });
+    first = await buttons();
+    const label = t => `${t.name} ${framesToTime(t.frames)}`;
+    for (const t of tracks) if (!listed.includes(label(t))) fails.push(`"${t.name}" is not under Custom tracks with the bot's time ${framesToTime(t.frames)}`);
+    const t = tracks.find(t => first.includes(label(t))) ?? tracks[0];
+    await gameClick(g, label(t), { exact: true, wait: 1500 });
+    await gameClick(g, 'Watch', { exact: true, wait: 1500 });
+    let st = null;
+    for (const t0 = Date.now(); Date.now() - t0 < 30000 + t.frames * 2; await sleep(500)) {
+      st = await g.evaluate(() => window.__bot.replay && { finished: window.__bot.replay.finished, finishFrames: window.__bot.replay.finishFrames });
+      if (st?.finished) break;
+    }
+    if (!st?.finished || st.finishFrames !== t.frames) fails.push(`Watch on "${t.name}": the replay ${st?.finished ? `finished at frame ${st.finishFrames}, the record says ${t.frames}` : 'did not reach the finish'}`);
+    await screenshot(g, 'test-tracks-replay-watch.png');
+    return { fails, info: `one line (${(line.length / 1024).toFixed(1)} KB) installed ${tracks.length} tracks with the bot's runs; Watch on "${t.name}" ${st?.finished ? `finished at frame ${st.finishFrames} = the record` : 'did not finish'}` };
+  } finally { await ctx.close(); }
+}
+const framesToTime = f => `${String(Math.floor(f / 60000)).padStart(2, '0')}:${String(Math.floor(f / 1000) % 60).padStart(2, '0')}.${String(f % 1000).padStart(3, '0')}`;
 
 // ── Runner ─────────────────────────────────────────────────────────────────
 const filter = (process.argv[2] || '').toLowerCase();
@@ -747,6 +1011,15 @@ for (const sc of scenarios.filter(s => s.name.toLowerCase().includes(filter))) {
           + `${d.sameAsSim ? '; same finish frame in the bot\'s copy of the physics' : ''}`
           + `${d.inputDelayMs ? `; key presses reached the physics after ${d.inputDelayMs.median} ms (90% within ${d.inputDelayMs.p90} ms)` : ''}`;
         if (!d.finished) fails.push(`car could not finish the track in the game: ${d.reason}${d.lastPos ? ' at ' + d.lastPos : ''} (checkpoints ${d.checkpoints || '-'})`);
+        // the bot's run as the game keeps it (its local record), for the site's "Test tracks" list
+        const rec = d.finished ? await gameRecord(game, code) : null;
+        if (d.finished && !rec) fails.push('the game kept no record of the bot\'s finish');
+        else if (rec && !rec.deterministic) fails.push('the game marked the bot\'s record as not deterministic (it may not replay)');
+        testTracks.set(sc.name, {
+          name: rec?.name ?? sc.name, kind: sc.name.startsWith('track editor') ? 'Track Editor' : sc.name.startsWith('kml') ? 'KML circuit' : 'Track Builder', parts: a.nParts, code,
+          finished: !!d.finished, time: d.time ?? null, frames: rec?.frames ?? null, id: rec?.id ?? null, recording: rec?.recording ?? null,
+          respawns: d.resets ?? 0, reason: d.finished ? null : d.reason, date: new Date().toISOString().slice(0, 10),
+        });
         if (d.finished && d.sameAsSim === false) fails.push(`the bot's copy of the physics disagrees with the game: ${d.simMismatch}`);
       }
     }
@@ -756,6 +1029,22 @@ for (const sc of scenarios.filter(s => s.name.toLowerCase().includes(filter))) {
   await tool.close();
   await cleanup?.();
   results.push({ name: sc.name, fails, info });
+  console.log(fails.length ? `  ✗ FAIL\n    - ${fails.join('\n    - ')}` : '  ✓ PASS');
+  if (info) console.log('    ' + info);
+}
+saveTestTracks();
+// The site's replay line (js/tests-mode.js), in a fresh game profile: every finished test track shows under
+// Custom tracks with the bot's time, and the game's Watch button plays the first to the finish
+if (!filter || 'test tracks replay'.includes(filter) || filter === 'replay') {
+  const name = 'test tracks: the replay line in a fresh game profile';
+  process.stdout.write(`\n▶ ${name}\n`);
+  const fails = []; let info = '';
+  try {
+    await mainGame.close();
+    const r = await checkReplayLine(browser);
+    info = r.info; fails.push(...r.fails);
+  } catch (e) { fails.push('exception: ' + e.message.split('\n')[0]); }
+  results.push({ name, fails, info });
   console.log(fails.length ? `  ✗ FAIL\n    - ${fails.join('\n    - ')}` : '  ✓ PASS');
   if (info) console.log('    ' + info);
 }

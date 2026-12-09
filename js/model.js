@@ -132,6 +132,33 @@ function makeModelVoxelLib() {
    * per file unit), off [x, y, z] (voxel units), nx, ny, nz, ky (voxels per block upwards: 4, or 1 for
    * voxels 1 unit wide) }. Returns the outer shell: voxel positions, colours and visible faces.
    */
+  /** Flood fill along rows (x): every cell of value E reachable from the seeds (6 neighbours, never below
+   *  row 0 - the ground) becomes V. A grid of gx × gy × gz cells, x fastest, then z, then y. */
+  function spanFill(A, gx, gy, gz, E, V, seeds, nSeeds) {
+    const sy = gx * gz;
+    let st = new Int32Array(Math.max(1 << 16, nSeeds)), n = 0;
+    for (let s = 0; s < nSeeds; s++) st[n++] = seeds[s];
+    while (n) {
+      const g = st[--n];
+      if (A[g] !== E) continue;
+      const i = g % gx, row = g - i, r = row / gx, k = r % gz, j = (r - k) / gz;
+      let l = g, h = g;
+      while (l > row && A[l - 1] === E) l--;
+      while (h < row + gx - 1 && A[h + 1] === E) h++;
+      A.fill(V, l, h + 1);
+      for (let d = 0; d < 4; d++) {
+        const off = d === 0 ? -gx : d === 1 ? gx : d === 2 ? -sy : sy;
+        if (d === 0 ? k === 0 : d === 1 ? k === gz - 1 : d === 2 ? j === 0 : j === gy - 1) continue;
+        let prev = false;
+        for (let x = l + off, e = h + off; x <= e; x++) {
+          const em = A[x] === E;
+          if (em && !prev) { if (n === st.length) { const s2 = new Int32Array(n * 2); s2.set(st); st = s2; } st[n++] = x; }
+          prev = em;
+        }
+      }
+    }
+  }
+
   function voxelize(job, progress = () => {}) {
     const { tris, cols, has, uvs, tex, textures, R, s, off, nx, ny, nz } = job, ky = job.ky ?? 4;
     const smp = new Float64Array(4), bary = new Float64Array(3);
@@ -223,27 +250,14 @@ function makeModelVoxelLib() {
       if ((t & 1023) === 0 && Date.now() - last > 150) { last = Date.now(); progress(0.85 * t / T); }
     }
     // outside: flood fill from the border (6 neighbours; never through the ground)
-    let q = new Int32Array(1 << 16), qh = 0, qn = 0;
-    const push = a => {
-      if (qn === q.length) { const q2 = new Int32Array(q.length * 2); for (let i = 0; i < qn; i++) q2[i] = q[(qh + i) & (q.length - 1)]; q = q2; qh = 0; }
-      q[(qh + qn) & (q.length - 1)] = a; qn++;
-    };
+    const seeds = [];
     for (let j = 0; j < gy; j++) for (let k = 0; k < gz; k++) for (let i = 0; i < gx; i++) {
       if (i > 0 && i < gx - 1 && k > 0 && k < gz - 1 && j < gy - 1) continue;
       const g = at(i, j, k);
-      if (!G[g]) { G[g] = 2; push(g); }
+      if (!G[g]) seeds.push(g);
     }
+    spanFill(G, gx, gy, gz, 0, 2, seeds, seeds.length);
     const sx = 1, sz = gx, sy = gx * gz;
-    while (qn) {
-      const g = q[qh]; qh = (qh + 1) & (q.length - 1); qn--;
-      const i = g % gx, k = Math.floor(g / gx) % gz, j = Math.floor(g / sy);
-      if (i > 0 && !G[g - sx]) { G[g - sx] = 2; push(g - sx); }
-      if (i < gx - 1 && !G[g + sx]) { G[g + sx] = 2; push(g + sx); }
-      if (k > 0 && !G[g - sz]) { G[g - sz] = 2; push(g - sz); }
-      if (k < gz - 1 && !G[g + sz]) { G[g + sz] = 2; push(g + sz); }
-      if (j > 0 && !G[g - sy]) { G[g - sy] = 2; push(g - sy); }
-      if (j < gy - 1 && !G[g + sy]) { G[g + sy] = 2; push(g + sy); }
-    }
     progress(0.95);
     // the shell: surface voxels next to the outside; faces: +x 1, -x 2, +y 4, -y 8, +z 16, -z 32
     let cap = 65536, ijk = new Uint16Array(cap * 3), rgb = new Uint8Array(cap * 3), share = new Uint8Array(cap), faces = new Uint8Array(cap), n = 0;
@@ -284,6 +298,7 @@ function prepareModelTextures(mesh) {
   for (const t of mesh.textures || []) if (t && !t.mips) t.mips = modelVoxelLib.buildMips(t);
 }
 
+// (runs in the worker: MODEL_BLOCK_ID_W is set at the top of its source)
 function modelWorkerMain() {
   const lib = makeModelVoxelLib(), fitLib = makeModelFitLib(lib.triBox);
   let mesh = null, shapes = null, quats = null;
@@ -303,11 +318,12 @@ function modelWorkerMain() {
       // best fit: the colours from voxels one unit across, then the parts
       const shell = lib.voxelize({ ...job, s: job.s * 4, ky: 1, off: [job.off[0] * 4, job.off[1], job.off[2] * 4], nx: job.nx * 4, nz: job.nz * 4 }, p => progress(0.2 * p));
       const Q = fitLib.chooseQ(4 * job.nx + 8, job.ny + 4, 4 * job.nz + 8);
-      const orients = orientsByQ[Q] ??= fitLib.prepareShapes(shapes, quats, Q);
+      // (Blocks only: the Block in its three turns - flat, and on its side two ways)
+      const orients = orientsByQ[Q + job.fit] ??= fitLib.prepareShapes(job.fit === 'blocks' ? shapes.filter(s => s.id === MODEL_BLOCK_ID_W) : shapes, quats, Q);
       const r = fitLib.fit({ ...job, Q }, orients, shell, p => progress(0.2 + 0.8 * p));
       const kinds = new Int32Array(orients.length * 3);
       orients.forEach((o, i) => { kinds[i * 3] = o.id; kinds[i * 3 + 1] = o.rot; kinds[i * 3 + 2] = o.axis; });
-      postMessage({ id: m.id, vox: { fit: true, n: r.n, parts: r.parts, rgb: r.rgb, share: r.share, kinds, Q, covered: r.covered, wanted: r.wanted } },
+      postMessage({ id: m.id, vox: { fit: true, blocks: job.fit === 'blocks', n: r.n, parts: r.parts, rgb: r.rgb, share: r.share, kinds, Q, covered: r.covered, wanted: r.wanted, open: r.stillOpen } },
         [r.parts.buffer, r.rgb.buffer, r.share.buffer, kinds.buffer]);
     } catch (err) {
       postMessage({ id: m.id, error: String(err && err.message || err) });
@@ -332,10 +348,13 @@ function modelShapes() {
 }
 /** The shape fitter's grid, in unit cells (js/model-fit.js: 4 units of margin around the sides and above). */
 const modelFitCells = L => (4 * L.nx + 8) * (L.ny + 4) * (4 * L.nz + 8);
-/** Building from all shapes (the default; Blocks only past what the browser can hold) or from Blocks only. */
-const modelFitting = L => $('modelShapes').value !== 'blocks' && !!L && modelFitCells(L) <= MODEL_FIT_MAX_CELLS;
+/**
+ * How to build: 'fit' (all shapes, the default), 'blocks' (Blocks only, turned any way, on the 5 m grid) -
+ * or false past what the browser can hold: flat Blocks on the block grid (one per 4 × 1 × 4 voxel).
+ */
+const modelFitting = L => !!L && modelFitCells(L) <= MODEL_FIT_MAX_CELLS && ($('modelShapes').value === 'blocks' ? 'blocks' : 'fit');
 /** What the current blocks were built for: turn, size and shapes. */
-const modelKey = L => JSON.stringify([L?.R, L?.side, modelFitting(L)]);
+const modelKey = L => JSON.stringify([L?.R, L?.side, $('modelShapes').value, modelFitting(L)]);
 
 // ── State ──────────────────────────────────────────
 const modelState = {
@@ -400,7 +419,7 @@ function modelLayout() {
 // ── Building the blocks ────────────────────────────
 function modelWorker() {
   if (!modelState.workerUrl) {
-    const src = `'use strict';\n${makeModelVoxelLib}\n${makeModelFitLib}\n(${modelWorkerMain})();\n`;
+    const src = `'use strict';\nconst MODEL_BLOCK_ID_W = ${MODEL_BLOCK_ID};\n${makeModelVoxelLib}\n${makeModelFitLib}\n(${modelWorkerMain})();\n`;
     modelState.workerUrl = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
   }
   if (!modelState.worker) {
@@ -504,11 +523,11 @@ function refreshModelStats() {
   if (state.mode !== 'model') return;
   const m = modelState.mesh, v = modelState.vox, L = modelState.layout;
   setStat('A', m ? (m.tris.length / 9).toLocaleString() : '-');
-  setStat('B', v ? v.n.toLocaleString() : '-', v?.fit ? 'Parts' : 'Blocks');
+  setStat('B', v ? v.n.toLocaleString() : '-', v?.fit && !v.blocks ? 'Parts' : 'Blocks');
   setStat('C', v && modelState.colours ? String(modelState.colours.counts.filter(Boolean).length) : '-');
   setStat('D', L ? `${L.nx} × ${(L.ny / 4).toFixed(L.ny % 4 ? 2 : 0).replace(/\.?0+$/, '')} × ${L.nz}` : '-');
   $('modelCount').textContent = v ? v.n.toLocaleString() : '0';
-  $('modelCountLabel').textContent = v?.fit ? 'Parts' : 'Blocks';
+  $('modelCountLabel').textContent = v?.fit && !v.blocks ? 'Parts' : 'Blocks';
   $('modelDims').textContent = L ? `${L.nx} × ${L.nz}, ${L.ny} layers` : '-';
 }
 
@@ -557,7 +576,7 @@ function updateModelHints() {
     $('modelSizeHint').textContent = `${L.nx} × ${L.nz} blocks, ${L.ny} layers high (4 per block). The car starts ${L.D} units away, facing it.`;
     if (L.voxels > MODEL_BIG_VOXELS || (v && v.n > BIG_TRACK_PARTS)) warn.push(BIG_WARNING);
     if (L.far > MODEL_VIEW_FAR) warn.push('The back is past the view distance: fly closer with / to see it.');
-    if ($('modelShapes').value !== 'blocks' && !modelFitting(L)) warn.push('Too big to fit shapes: built from Blocks only.');
+    if (!modelFitting(L)) warn.push('Too big to fit parts to the unit: built from flat Blocks on the block grid.');
   }
   $('modelWarn').textContent = warn.join(' ');
   $('modelWarn').hidden = !warn.length;

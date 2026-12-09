@@ -188,6 +188,6 @@ async function copyCode() {
 
 function downloadCode() {
   if (!state.code) { toast('Nothing to download yet'); return; }
-  const name = ($(state.mode + 'TrackName')?.value || 'polytrack').replace(/\W+/g, '_') || 'polytrack';
+  const name = ((state.mode === 'tests' ? testTracks()[testsState.sel]?.name : $(state.mode + 'TrackName')?.value) || 'polytrack').replace(/\W+/g, '_') || 'polytrack';
   downloadBlob(state.code, 'text/plain', name + '.txt');
 }

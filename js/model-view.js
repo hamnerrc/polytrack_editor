@@ -11,7 +11,7 @@ const modelView = (() => {
   const objs = { blocks: null, mesh: null, ground: null, start: null };
   const cam = { az: 0.6, el: 0.42, dist: 100, target: [0, 0, 0] };
   let meshM = null, meshN = null, show = 'blocks', busyMesh = false, frame = 0, onTurn = null;
-  const api = { ok: false, resetCamera: true };
+  const api = { ok: false, resetCamera: true, cam };
 
   // ── small matrix helpers (column-major, as WebGL wants them) ──
   const mul = (a, b) => {

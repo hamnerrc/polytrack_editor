@@ -447,21 +447,21 @@ async function modelTests() {
     const s = await modelSettled(`size ${size}`);
     if (!s.current) issue(`size ${size}: the blocks do not match the settings`);
     if (s.ms > 20000) issue(`size ${size} took ${(s.ms / 1000).toFixed(1)} s`);
-    const d = await checkCode({ parts: s.n + 1, starts: 1, noOverlap: true });
+    const d = await checkCode({ parts: s.n + 1, starts: 1 });   // (Blocks overlap: "block mixing")
     console.log(`    size ${size}: ${s.n} blocks, ${(s.ms / 1000).toFixed(1)} s, ${d?.decoded === true ? 'game decodes it' : 'not decoded'}`);
     await checkErrors();
   }
 
   // no size limit: a big model is built (with a warning); one past the browser's memory says so
   step = 'model big size';
-  await setVal('modelShapes', 'fit', 'change');   // (too big to fit shapes: Blocks, with a note)
+  await setVal('modelShapes', 'fit', 'change');   // (too big to fit to the unit: flat Blocks, with a note)
   await setVal('modelSizeValue', 400, 'change');
   const big = await modelSettled('size 400');
   const bigWarn = await tool.evaluate(() => $('modelWarn').hidden ? '' : $('modelWarn').textContent);
   console.log(`    size 400: ${big.n} blocks, ${(big.ms / 1000).toFixed(1)} s, warning "${bigWarn}"`);
   if (!big.current || !big.n) issue(`size 400: not built ("${big.badge}")`);
   if (!/Big:/.test(bigWarn)) issue(`size 400 (${big.n} blocks): no "big" warning`);
-  if (big.fit || !/Blocks only/.test(bigWarn)) issue(`size 400 with all shapes: expected Blocks only, with a note ("${bigWarn}")`);
+  if (big.fit || !/flat Blocks/.test(bigWarn)) issue(`size 400 with all shapes: expected flat Blocks on the block grid, with a note ("${bigWarn}")`);
   await checkCode({ parts: big.n + 1, starts: 1 });
   await checkErrors();
   step = 'model past the browser memory';
@@ -486,7 +486,7 @@ async function modelTests() {
   {
     const s = await modelSettled('after churn');
     if (!s.current) issue('after rapid turning the blocks do not match the last settings');
-    await checkCode({ parts: s.n + 1, starts: 1, noOverlap: true });
+    await checkCode({ parts: s.n + 1, starts: 1 });
     await checkErrors();
   }
 
@@ -499,7 +499,7 @@ async function modelTests() {
     const s = await modelSettled('sphere');
     if (s.ms > 20000) issue(`sphere at 100 blocks took ${(s.ms / 1000).toFixed(1)} s`);
     console.log(`    sphere: ${s.n} blocks, ${(s.ms / 1000).toFixed(1)} s`);
-    await checkCode({ parts: s.n + 1, starts: 1, noOverlap: true });
+    await checkCode({ parts: s.n + 1, starts: 1 });
     await checkErrors();
   }
   step = 'model big sphere from all shapes at 30 blocks';
@@ -548,7 +548,12 @@ async function modelTests() {
       const { vox } = modelState, { palette, idx } = modelState.colours;
       const tealIdx = palette.reduce((b, p, i) => { const d = p.rgb.reduce((s, c, k) => s + (c - t[k]) ** 2, 0); return d < b.d ? { d, i } : b; }, { d: Infinity }).i;
       let n = 0, ok = 0;
-      for (let i = 0; i < vox.n; i++) if (vox.faces[i] === 16) { n++; if (idx[i] === tealIdx) ok++; }
+      if (vox.fit) {
+        // fitted to the unit: the frontmost parts
+        let mz = -Infinity;
+        for (let i = 0; i < vox.n; i++) mz = Math.max(mz, vox.parts[i * 4 + 3]);
+        for (let i = 0; i < vox.n; i++) if (vox.parts[i * 4 + 3] === mz) { n++; if (idx[i] === tealIdx) ok++; }
+      } else for (let i = 0; i < vox.n; i++) if (vox.faces[i] === 16) { n++; if (idx[i] === tealIdx) ok++; }
       return n ? ok / n : 0;
     }, TEAL);
     // a photo-sized texture (5000 × 3000, not a power of two): kept smaller, the front still teal

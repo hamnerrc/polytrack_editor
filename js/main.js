@@ -10,6 +10,7 @@
   initBuilder();
   initPixel();
   initModel();
+  initTests();
   initSiteStatus();
   switchMode('kml');
 

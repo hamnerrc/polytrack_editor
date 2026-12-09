@@ -171,6 +171,7 @@ const MODES = {
   build: { info: 'Track builder · pieces end to end', labels: { A: 'Pieces', B: 'Blocks', C: 'Length', D: 'Height range' } },
   pixel: { info: 'Pixel art · image to blocks',      labels: { A: 'Filled pixels', B: 'Colours', C: 'Environment', D: 'Shown in' } },
   model: { info: '3D model · STL / 3MF / GLB / OBJ / PLY to blocks', labels: { A: 'Triangles', B: 'Blocks', C: 'Colours', D: 'Size (blocks)' } },
+  tests: { info: 'Test tracks · driven by the bot in the real game, with replays', labels: { A: 'Tracks', B: 'Parts', C: 'Bot time', D: 'Made with' } },
 };
 
 function switchMode(mode) {
@@ -182,6 +183,7 @@ function switchMode(mode) {
   }
   $('kmlWrap').hidden = mode !== 'kml';
   $('buildWrap').hidden = mode !== 'build';
+  $('testsWrap').hidden = mode !== 'tests';
   showPixelView();
   showModelView();
   $('topInfo').textContent = MODES[mode].info;
@@ -193,6 +195,7 @@ function switchMode(mode) {
   if (mode === 'build') { refreshBuildStats(); drawBuild(); }
   if (mode === 'pixel') { refreshPixelStats(); drawPixelPreview(); }
   if (mode === 'model') refreshModelStats();
+  if (mode === 'tests') renderTests();
   scheduleCode(mode, 0);   // the output shows this mode's code
 }
 

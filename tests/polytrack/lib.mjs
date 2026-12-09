@@ -128,7 +128,8 @@ export async function openGame(browser, { settings } = {}) {
     // keys it applied on that frame: the bot drives on this, and replays the keys to check its own copy
     const decode = (0, eval)('(' + decodeSrc + ')');
     // touching: on how many of the last 500 frames the car's body touched something (as the planner counts)
-    const bot = window.__bot = { carId: null, state: null, keys: new Uint8Array(1 << 21), frames: 0, touch: new Uint8Array(500), touching: 0 };
+    const bot = window.__bot = { carId: null, state: null, keys: new Uint8Array(1 << 21), frames: 0, touch: new Uint8Array(500), touching: 0,
+      replayIds: new Set(), replay: null };   // (replay: the latest state of a car the game drives from a recording - Watch, ghosts)
     const listening = new WeakSet();
     const post = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (m, ...rest) {
@@ -138,8 +139,9 @@ export async function openGame(browser, { settings } = {}) {
           const d = e.data;
           if (!d || d.messageType !== 10 || !d.carStateBuffers) return;   // UpdateResult
           for (const b of d.carStateBuffers) {
-            const u = new Uint8Array(b);
-            if ((u[0] | u[1] << 8 | u[2] << 16 | u[3] << 24) !== bot.carId) continue;
+            const u = new Uint8Array(b), id = u[0] | u[1] << 8 | u[2] << 16 | u[3] << 24;
+            if (bot.replayIds.has(id)) { bot.replay = decode(u.subarray(4)); continue; }
+            if (id !== bot.carId) continue;
             const st = decode(u.subarray(4));
             bot.state = st;
             if (st.frames >= 1 && st.frames <= bot.keys.length) bot.keys[st.frames - 1] = st.keys;
@@ -152,6 +154,7 @@ export async function openGame(browser, { settings } = {}) {
       if (m && typeof m === 'object') {
         // cloned now: the game may transfer the buffers to the worker, which empties them here
         if (Array.isArray(m.trackParts)) window.__simMsgs.init = structuredClone(m);
+        else if (m.carRecording != null && m.carId != null) { bot.replayIds.add(m.carId); bot.replay = null; }
         else if (typeof m.trackData === 'string' && m.mountainVertices && m.carRecording == null) {
           window.__simMsgs.create = structuredClone(m);
           bot.carId = m.carId; bot.state = null; bot.frames = 0; bot.keys.fill(0); bot.touch.fill(0); bot.touching = 0;
@@ -430,7 +433,12 @@ export async function screenshot(page, name) { await page.screenshot({ path: pat
 
 // ── The camera the player sees through ─────────────────────────────────────
 /** The camera that last drew a scene to the screen (the game keeps several): matrices, position, far plane. */
+/** Wait until the game has drawn a frame to the screen since its renders were last cleared (a big track takes a while). */
+export async function waitScreenRender(game, timeout = 60000) {
+  await game.waitForFunction(() => [...window.__pt.renders.values()].some(r => !r.target), { timeout, polling: 200 });
+}
 export async function screenCamera(game) {
+  await waitScreenRender(game);
   return game.evaluate(() => {
     const c = [...window.__pt.renders.values()].filter(r => !r.target).sort((a, b) => b.frame - a.frame)[0].camera;
     c.updateMatrixWorld();

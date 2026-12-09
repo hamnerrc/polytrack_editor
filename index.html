@@ -33,6 +33,10 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
       <span>3D Model</span>
     </button>
+    <button type="button" class="mode" id="tab-tests" onclick="switchMode('tests')">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4"/><path d="M5 4h12l-2 4 2 4H5"/></svg>
+      <span>Test Tracks</span>
+    </button>
   </nav>
   <div class="topbar-r">
     <div class="upd" id="upd" hidden>
@@ -338,7 +342,7 @@
         <option value="blocks">Blocks only</option>
       </select>
     </label>
-    <p class="hint" id="modelShapesHint">All shapes: Blocks, plus slopes, wedges, curves and beams where they follow the model better. Blocks only: a plain staircase look.</p>
+    <p class="hint" id="modelShapesHint">Both follow the model to 5 m, with no holes: Blocks turned any way, overlapping where that helps. All shapes also fills the steps with slopes, wedges, curves and beams where they fit.</p>
     <label class="field up-field"><span>Up in the file</span>
       <select id="modelUp" class="seg-src" aria-label="Which axis points up in the file">
         <option value="z">Z (3D printing)</option>
@@ -390,6 +394,27 @@
       <label class="field"><span>Track name</span><input type="text" id="modelTrackName" value="3D Model" maxlength="50"></label>
       <label class="field"><span>Author</span><input type="text" id="modelAuthor" value="Builder" maxlength="50"></label>
     </div>
+  </section>
+</div>
+
+<!-- ──── TEST TRACKS ──── -->
+<div id="sb-tests" hidden>
+  <section class="sec">
+    <h2 class="sec-hd"><span class="sec-n">1</span>Watch the bot drive</h2>
+    <p class="hint">Each of these tracks was built with this site and then driven to the finish in the real game by the test bot. Its run is kept as a replay.</p>
+    <ol class="steps">
+      <li>Pick a track from the list.</li>
+      <li><button type="button" class="btn btn-sm btn-accent" id="ttCopyLine" onclick="copyReplayLine(false)">Copy the replay line</button></li>
+      <li>Open the game at <a id="ttGame" target="_blank" rel="noopener"></a>, press <kbd>F12</kbd> and go to <b>Console</b>. Paste the line and press <kbd>Enter</kbd>. Chrome may first ask you to type <code>allow pasting</code>.</li>
+      <li>The game reloads. Go to <b>Play → Custom tracks</b>, open the track and press <b>Watch</b>.</li>
+    </ol>
+    <p class="hint">The bot's run becomes your record on that track, and a custom track with the same name is replaced. Nothing is sent to the leaderboard.</p>
+    <button type="button" class="btn btn-sm" onclick="copyReplayLine(true)">Copy one line for every track</button>
+    <textarea id="ttLineBox" class="tt-line" rows="4" readonly hidden aria-label="Replay line to copy"></textarea>
+  </section>
+  <section class="sec">
+    <h2 class="sec-hd"><span class="sec-n">2</span>Just the track</h2>
+    <p class="hint">To drive it yourself, copy the code below (Copy code) and use <b>Import</b> in the game.</p>
   </section>
 </div>
 </aside>
@@ -461,6 +486,25 @@
         <div class="badge" id="modelBadge"></div>
       </div>
     </div>
+
+    <div class="view view-pixel" id="testsWrap" hidden>
+      <div class="pix-stats">
+        <div class="pstat"><b id="ttCount">0</b><span>Test tracks</span></div>
+        <div class="pstat"><b id="ttDone">-</b><span>Finished by the bot</span></div>
+        <div class="pstat"><b id="ttTotal">-</b><span>Bot time, all tracks</span></div>
+      </div>
+      <div class="tt-detail" id="ttDetail" hidden>
+        <div><b id="ttName"></b> <span class="muted" id="ttMeta"></span></div>
+        <div id="ttTime"></div>
+      </div>
+      <div class="tt-scroll">
+        <table class="tt-table">
+          <thead><tr><th>#</th><th>Track</th><th>Made with</th><th>Parts</th><th>Bot time</th><th>Run</th></tr></thead>
+          <tbody id="ttRows"></tbody>
+        </table>
+        <p class="hint" id="ttEmpty" hidden>No test tracks in this copy of the site.</p>
+      </div>
+    </div>
   </div>
 
   <!-- Result dock -->
@@ -503,6 +547,8 @@
 <script src="js/part-shapes.js"></script>
 <script src="js/model-fit.js"></script>
 <script src="js/model.js"></script>
+<script src="js/test-tracks-data.js"></script>
+<script src="js/tests-mode.js"></script>
 <script src="js/site-status.js"></script>
 <script src="js/main.js"></script>
 </body>

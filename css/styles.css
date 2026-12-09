@@ -573,6 +573,28 @@ details.sub[open] > summary { margin-bottom: .55rem; }
 ::-webkit-scrollbar-thumb:hover { background-color: var(--muted); }
 
 /* ── Responsive ──────────────────────────────────── */
+/* ── Test tracks ── */
+.steps { margin: .2rem 0 .7rem; padding-left: 1.25rem; color: var(--text); font-size: 12.5px; line-height: 1.55; }
+.steps li { margin: 0 0 .45rem; }
+.steps li::marker { color: var(--muted); }
+.steps a { color: var(--accent); word-break: break-all; }
+kbd { padding: 0 .3rem; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; background: var(--surface-2); font: 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.muted { color: var(--muted); }
+.tt-line { width: 100%; margin-top: .6rem; font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; word-break: break-all; }
+.tt-detail { display: grid; gap: .2rem; padding: .7rem 1.1rem; border-bottom: 1px solid var(--line); font-size: 13px; }
+.tt-detail b { color: var(--heading); font-size: 14.5px; }
+.tt-scroll { flex: 1; min-height: 0; overflow: auto; }
+.tt-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.tt-table th { position: sticky; top: 0; padding: .5rem .7rem; border-bottom: 1px solid var(--line); background: var(--surface); color: var(--muted); font-weight: 550; text-align: left; }
+.tt-table td { padding: .45rem .7rem; border-bottom: 1px solid var(--line); }
+.tt-table tbody tr { cursor: pointer; }
+.tt-table tbody tr:hover { background: var(--surface-2); }
+.tt-table tbody tr.on { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.tt-table tbody tr:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.tt-table .n, .tt-table .num { font-variant-numeric: tabular-nums; }
+.tt-table .n { color: var(--muted); }
+.tt-table .bad { color: var(--accent); font-weight: 600; }
+
 @media (max-width: 1100px) {
   :root { --controls-w: 340px; }
   .mode span { display: none; }

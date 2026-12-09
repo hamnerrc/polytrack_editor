@@ -296,27 +296,86 @@ Assumptions told to the user: order 10 → 11 → 12 → 13, testing throughout 
 collision shapes; the grid is already 5 m (a Block is 4 x 1 x 4 units), Blocks only moves to 5 m steps.
 
 #### 10. 3D models: no holes, all rotations, 5 m steps, overlaps
-- [ ] Topology test (fit-unit + stress): voxelise the placed parts' hitboxes, flood-fill from outside;
-      must match the model's voxels (same components, same openings, no gaps through the shell).
-- [ ] Fix the holes in All shapes.
-- [ ] Blocks only: Block 29 in all its orientations (flat 4x1x4, on edge 4x4x1 / 1x4x4), 5 m steps.
-- [ ] All shapes: any orientation of any part (check the 24 turns are all used), overlaps allowed.
-- [ ] Real game check (`node run.mjs "3d model"`), stress model, push.
+- [x] Shape check `node topo.mjs` (tests/polytrack/fit-lib.mjs `shapeCheck`): model solid = cells at least half
+      inside (rays through the closed mesh, `F.rasterize`), parts solid = their hitboxes the same way; both
+      filled from outside; pieces (26-conn), tunnels (Euler number of the cubes' union), missing / extra
+      volume, share of the inside (> 1 unit deep) open to the outside. 12 test models (box turned, sphere,
+      tori, tipped cylinder, cone, cup, frame, linked rings, lumpy blob, thin fin, antenna).
+      Old fitter: every model leaked (sphere 77 % of the inside open, 37 false tunnels).
+- [x] New fitter (js/model-fit.js): base = Blocks (3 turns) at any unit on the model's unit cells (solid:
+      ≥ half inside, or holds the SEAL layer - the inside cells touching the surface - or thin surface; a
+      unit cell touching both a thin one and a thick one bridges them so fins stay on); every solid cell
+      next to a non-solid one covered (clean Blocks first, most new cells, snuggest; then least sticking
+      out). Sealed by construction. All shapes: the other parts after it, valued with each surface cell's
+      inside share (nearest triangle plane), sticking out costly. Model nudged 1/1000 cell so faces on
+      cell boundaries don't make a double band. Blocks only = the same base (3 Block turns).
+      topo: 24/24 (both modes), sphere: missing 1.5 %, extra 1.5 %, 0 % open. fit-unit rewritten: passes.
+- [x] Editor: Blocks only goes through the fitter too (vox.blocks); past MODEL_FIT_MAX_CELLS: flat Blocks
+      on the 20 m grid with a note. `node model-shot.mjs [filter] [fit|blocks]` → pictures (out/shots/).
+- [x] Real game `node run.mjs "3d model"`: 5/5 (sphere: solid and round from the spawn).
+- [x] `node stress.mjs model`: Blocks only now goes through the fitter, so big models got slow (box at 120
+      blocks 28.6 s, sphere 100 blocks 36.7 s). Sped up: flood fills along rows (both the fitter and the
+      colour voxeliser), thin test from the surface side, no surface units for Blocks only, bit set for
+      tried Block positions, one-pass solid. Box 120: 9.4 s in the browser.
+- Follow-up idea (not done): wedges on long flat slopes (roofs, hulls) - with the half-full base the steps
+  already fill the notches; a slimmer base (¾) gave smoother outlines but spiky surfaces (tried, reverted).
 
 #### 11. Test tracks with the bot's replays
-- [ ] Bot drives every drivable test track; save track code + key recording + time.
-- [ ] Work out the game's record format (key, recording encoding) and a paste-in line; verify in the game
-      that the ghost / replay plays and finishes.
-- [ ] Site: "Test tracks" list (picture, code, time, copy paste-in line). Push.
+- [x] Game's record format: localStorage `polytrack_v5_prod_record_<slot>_default_<track id>` =
+      {uploadId: null, tokenHash: sha256(profile token) hex, frames, recording (deflate + base62 of key
+      toggles, the game's own serialize)}; track id = `trackData.getId()` (sha256 of the track data). The
+      game deletes records of tracks it doesn't know at startup, so the track goes in as a custom track
+      too (`polytrack_v5_prod_track_<name>` = {data: code, saveTime}). Profile: `user_<slot>` {token, ...},
+      slot `user_slot` (default 0).
+- [x] Paste-in line (js/tests-mode.js `replayLine`): hashes the token in the game's page, saves tracks +
+      records, reloads. One line can carry all tracks.
+- [x] run.mjs: after each finish, reads the game's record and writes js/test-tracks-data.js (every drivable
+      scenario, finished or not, with time, respawns, recording).
+- [x] Site: "Test Tracks" tab (table, stats, copy line for one / all, code in the dock).
+- [x] lib.mjs: tracks cars the game drives from a recording (`__bot.replay`), for checking Watch.
+- [x] `node replay-probe.mjs`: fresh profile + line → Custom tracks → Watch → replay finishes at the
+      record's frame (5093 frames, same frame).
+- [x] Full `node run.mjs` (2026-12-08): 37/39, the replay line installed 21 tracks in a fresh profile and
+      Watch finished on the record's frame; the bot finished all 21 drivable tracks. The two failures were
+      test flaws, fixed: the 44,794-part painting read the camera before the game's first frame (now waits:
+      lib.mjs `waitScreenRender`), the size-450 control had a white cloud behind the far corner (threshold
+      100 → 65). Both re-run: pass. Tab screenshot checked (wide and narrow). Pushed.
 
 #### 12. Track editor
-- [ ] Load a track code (decoder in encoder.js), 3D view of the parts (collision shapes), map-editor
-      controls (orbit / pan / zoom, drag to move, rotate, height).
-- [ ] Add: map-preview sky art, upright painting facing the start, a 3D model anywhere; export the code.
-- [ ] Tests (game decode, preview pixels, painting visible from spawn), push.
+Files (new, NOT yet in index.html while the full run uses the page): js/decoder.js (PolyTrack1 + the
+game's PolyTrack2 codes), js/track-editor.js (EDIT state, items, map, thumbnail prediction, painting
+placement), js/track-view.js (WebGL 3D + "from the start" camera), js/track-shapes.js (every part's hitbox,
+lazy-loaded, made by tests/polytrack/dump-track-shapes.mjs). Page + encoder patch staged in the scratchpad
+(apply-edit.py: tab, sidebar, view, CSS, ui.js / main.js hooks, encoder keeps start orders); a copy of the
+site with it applied passes `node edit-unit.mjs` and the UI probe (map / 3D / start views, no JS errors).
+- [x] Load a code (paste or a test track); map: drag items, pan, zoom, double-click fits, Delete / R /
+      arrows; 3D view (orbit, right-drag pans) and the car's view from the start.
+- [x] Items: map-preview sky art (preview planner, 24 units over the track, checkpoint colour only with a
+      checkpoint order to share), painting facing the start, the 3D Model tab's model, scenery.
+- [x] Painting placement (track can't be raised like the Pixel Art tab's start): as near as fills the view,
+      bottom on the ground or EDIT_PAINT_CLEAR (3) units over the track under it (car drives beneath),
+      only as far back as keeps its top in view; colours for the fog at that distance.
+- [x] Thumbnail prediction (`editThumbnail`, the game's createThumbnail rules) shown in the map's corner.
+- [x] Bug found: the editor's `partTiles` replaced the Track Builder's global of the same name → renamed
+      `editPartTiles`; edit-unit.mjs now fails on any top-level name declared by two scripts.
+- [x] run.mjs scenarios "track editor: ..." (hilly builder road + preview + painting + model; KML start
+      facing east + painting): decode counts, checkpoint orders kept, no added part on the track's tiles
+      (game footprints), footprints of all parts × 24 turns = the game's, the game's PolyTrack2 export
+      reads back, thumbnail = prediction, painting in view from the spawn in its colours, bot finishes.
+- [ ] Apply the patch, run `node edit-unit.mjs` and `node run.mjs "track editor"`, README, push.
 
 #### 13. Scenery generator (first try) for the Track Builder's random tracks
-- [ ] Scenery around generated tracks, never touching the drivable road; bot still finishes. Push.
+- [x] js/scenery.js `makeScenery(cols, ground, opts)`: from the track's columns only (Builder and Editor):
+      block-grid cells, none within 6 units of a track column at any height; clumped by value noise;
+      Summer trees / pines / bushes / rocks / hills, Winter snowy pines and hills, Desert dunes / mesas /
+      palms / rocks, or a city (buildings with window bands, streets every 4th cell). Hills: 2-high wedges
+      (BlockSlopedUp, corners BlockSlopedUpOuterCorner; rise to -Z at rot 0). Cap 20,000 parts.
+- [x] `node scenery-unit.mjs`: 32 layouts (5 examples + 3 random × 4 styles): distance, no overlaps, on the
+      ground, valid colours, seeded, density works.
+- [x] Builder UI staged in apply-scenery.py (section 5 "Scenery": style, density, spread, seed, New; map in
+      the blocks' colours); editor item "Scenery around the track" keeps clear of the painting's line of sight.
+- [ ] Apply, `node run.mjs "scenery"` (4 scenarios: decode count, distance by the game's footprints,
+      bot finishes), README, push.
 
 #### 14. Extensive testing of every part and file type
 - [ ] Every mode, every file type (images, KML, STL ascii/binary, 3MF, GLB, glTF, OBJ+MTL, PLY, zip,

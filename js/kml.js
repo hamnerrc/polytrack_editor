@@ -36,7 +36,11 @@ function dropStrayPoints(coords) {
   return { coords, dropped };
 }
 
-/** Parse a KML document and return the longest <coordinates> list as [{lon, lat, alt}]. */
+/**
+ * Parse a KML document and return its path as [{lon, lat, alt}]: the longest <coordinates> list (a path
+ * drawn in Google Earth or My Maps) or <gx:Track> (a recorded GPS track: <gx:coord>lon lat alt</gx:coord>);
+ * a file of single pins only becomes the path through the pins in their order.
+ */
 function parseKML(txt) {
   txt = txt.replace(/^﻿/, '').replace(/<\?xml[^>]*\?>\s*/i, '');
   const doc = new DOMParser().parseFromString(txt, 'text/xml');
@@ -53,7 +57,24 @@ function parseKML(txt) {
     }
     if (coords.length > best.length) best = coords;
   }
-  if (!best.length) throw new Error('No <coordinates> found - paste a valid KML path file.');
+  for (const track of doc.getElementsByTagName('gx:Track')) {
+    const coords = [];
+    for (const el of track.getElementsByTagName('gx:coord')) {
+      const p = el.textContent.trim().split(/\s+/).map(Number);
+      if (p.length >= 2 && !p.some(Number.isNaN)) coords.push({ lon: p[0], lat: p[1], alt: p[2] || 0 });
+    }
+    if (coords.length > best.length) best = coords;
+  }
+  if (best.length < 2) {
+    // only pins: the path goes through them in order
+    const pins = [];
+    for (const el of doc.getElementsByTagName('coordinates')) {
+      const p = el.textContent.trim().split(/\s+/)[0]?.split(',').map(Number);
+      if (p && p.length >= 2 && !p.some(Number.isNaN)) pins.push({ lon: p[0], lat: p[1], alt: p[2] || 0 });
+    }
+    if (pins.length > best.length) best = pins;
+  }
+  if (!best.length) throw new Error('No path found in this file: it needs a path (LineString), a GPS track or pins - save a path from Google Earth as KML or KMZ.');
   if (best.length < 2) throw new Error('KML must contain at least 2 coordinate points.');
   return best;
 }
@@ -492,7 +513,8 @@ async function generateKML() {
   const warn = $('kmlWarn'), warnings = [];
   try { coords = parseKML(txt); } catch (e) {
     state.lastKML = null; refreshKMLStats(); redrawKML();
-    showNoCode(e.message);
+    showNoCode(e.message); log(e.message, 'err');
+    $('kmlWarn').textContent = e.message; $('kmlWarn').hidden = false;
     return;
   }
   const stray = dropStrayPoints(coords);
@@ -544,9 +566,29 @@ async function generateKML() {
 CODE_MAKERS.kml = generateKML;
 
 // ── File loading ───────────────────────────────────
+/** A file that can't be read as KML: say so (in red, and under the input) and keep what was loaded before. */
+function kmlFileRefused(msg) {
+  log(msg + (state.lastKML ? ' Still using the path loaded before.' : ''), 'err');
+  toast(msg);
+  $('kmlWarn').textContent = msg; $('kmlWarn').hidden = false;
+}
+
 function loadKMLFile(file) {
+  // KMZ: a zip with the KML inside (doc.kml, or any .kml)
+  if (/\.kmz$/i.test(file.name)) {
+    file.arrayBuffer().then(async buf => {
+      const kmls = await unzip(buf, n => /\.kml$/i.test(n), `"${file.name}"`);
+      if (!kmls.size) throw new Error(`There is no .kml file inside "${file.name}".`);
+      const name = kmls.has('doc.kml') ? 'doc.kml' : [...kmls.keys()][0];
+      $('kmlInput').value = new TextDecoder().decode(kmls.get(name));
+      dbg(`File loaded: ${file.name} (${name})`, 'ok');
+      scheduleCode('kml', 0);
+    }).catch(e => kmlFileRefused(e.message));
+    return;
+  }
   const reader = new FileReader();
   reader.onload = ev => {
+    if (!ev.target.result.trim()) { kmlFileRefused(`"${file.name}" is empty. Save the path from Google Earth again (right-click → Save Place As).`); return; }
     $('kmlInput').value = ev.target.result;
     dbg('File loaded: ' + file.name, 'ok');
     scheduleCode('kml', 0);

@@ -81,6 +81,18 @@ try {
     };
   });
   ok(r.clashes.every(c => c.endsWith(' 0')), `no item on the track's tiles (${r.clashes.join(', ')})`);
+  // nothing below the ground, even a model whose lowest parts are Blocks on their side (they reach 2 below)
+  const low = await tool.evaluate(() => {
+    const lowest = lines => { let lo = Infinity; for (const l of lines) { const tl = editPartTiles(l.id, l.rot || 0, l.axis || 0); eachLinePoint([l], (x, y) => { for (let k = 1; k < tl.length; k += 3) lo = Math.min(lo, y + tl[k]); }); } return lo; };
+    const real = window.buildModelLines;
+    window.buildModelLines = () => [{ id: 29, rot: 0, axis: 4, color: 1, points: [{ x: 0, y: 2, z: 0 }, { x: 0, y: 2, z: 4 }] }, { id: 29, rot: 0, axis: 0, color: 2, points: [{ x: 0, y: 4, z: 0 }] }];
+    editAddModel();
+    window.buildModelLines = real;
+    const r = EDIT.items.map(i => `${i.type} ${lowest(i.lines)}`);
+    editRemoveItem(EDIT.items.length - 1);
+    return r;
+  });
+  ok(low.every(s => +s.split(' ')[1] >= 0), `no part below the ground, lowest tiles: ${low.join(', ')} (the last: a model of Blocks on their side)`);
   ok(r.scenery > 100 && !r.nearTrack && !r.nearItems && !r.underSky, `scenery: ${r.scenery} blocks ${JSON.stringify(r.objects)}; ${r.nearTrack} columns within 6 units of the track, ${r.nearItems} on the painting or model, ${r.underSky} under the sky picture`);
   ok(r.decodedParts === r.trackParts + r.added, `the code has the track's ${r.trackParts} parts + ${r.added} added (${r.decodedParts})`);
   ok(r.view.up <= 0.62 + 0.02 && r.view.down >= -0.17 && r.view.across <= r.view.tanSide, `painting from the start: up to ${r.view.up.toFixed(3)} (frame top 0.62, screen ${r.view.tanTop.toFixed(2)}), down to ${r.view.down.toFixed(3)} (above the car's roof, -0.17), across ${r.view.across.toFixed(3)} of ${r.view.tanSide.toFixed(2)}; ${Math.round(r.spot.dist)} units away, raised ${r.spot.raised}, set back ${r.spot.back}`);

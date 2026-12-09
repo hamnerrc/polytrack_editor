@@ -225,27 +225,30 @@ function downsample(img, res, keepAspect, rowsPerPixel = 1) {
 function processUpload() {
   const file = $('imgUpload').files[0];
   if (!file) { toast('Choose an image file first'); return; }
-  const url = URL.createObjectURL(file);
-  const img = new Image();
-  img.onload = () => {
-    URL.revokeObjectURL(url);
-    state.pixelImage = img;
-    state.pixelImageName = file.name;
-    showTargetOptions();   // the map-preview size limit depends on the image's shape
-    resampleImage();
-    if (state.pixels) toast(`${state.pixels.w} × ${state.pixels.h} blocks, ${state.pixels.used.length} colours`);
-  };
-  img.onerror = () => {
-    URL.revokeObjectURL(url);
-    // not a program error: say what to do, and keep the picture that was loaded before (if any)
-    const msg = `"${file.name}" isn't an image the browser can open. Choose a PNG, JPG, GIF or WebP file.`;
+  // not a program error: say what to do, and keep the picture that was loaded before (if any)
+  const refuse = msg => {
     log(msg, 'err');
     toast(msg);
     $('imgDrop').classList.toggle('has-file', !!state.pixelImage);
     $('imgName').innerHTML = state.pixelImage ? '<b></b>' : '<b>Drop an image</b> or click to choose';
     if (state.pixelImage) $('imgName').firstChild.textContent = state.pixelImageName || 'previous image';
   };
-  img.src = url;
+  imageFileProblem(file).catch(() => null).then(problem => {
+    if (problem?.fatal) { refuse(problem.msg); return; }
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      state.pixelImage = img;
+      state.pixelImageName = file.name;
+      showTargetOptions();   // the map-preview size limit depends on the image's shape
+      resampleImage();
+      if (problem) { dbg(problem.msg, 'warn'); toast(problem.msg); }
+      else if (state.pixels) toast(`${state.pixels.w} × ${state.pixels.h} blocks, ${state.pixels.used.length} colours`);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); refuse(`"${file.name}" isn't an image the browser can open. Choose a PNG, JPG, GIF or WebP file.`); };
+    img.src = url;
+  });
 }
 
 /** Downsample the loaded image to the chosen size and colour-match it. */

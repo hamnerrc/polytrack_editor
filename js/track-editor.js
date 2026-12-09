@@ -146,9 +146,10 @@ function editTrackLines(t) {
 }
 
 async function editLoadCode(code, { quiet = false } = {}) {
-  const box = $('editError');
+  const box = $('editError'), ticket = EDIT.loads = (EDIT.loads || 0) + 1;
   try {
     const t = await decodeTrack(code);
+    if (ticket !== EDIT.loads) return;   // a newer code was loaded meanwhile: it wins
     EDIT.track = editAnalyse(t);
     EDIT.code0 = String(code).replace(/\s+/g, '');
     EDIT.view.fitted = false;
@@ -159,7 +160,8 @@ async function editLoadCode(code, { quiet = false } = {}) {
     editRefresh();
     if (!quiet) toast(`Loaded "${t.name}": ${t.parts.length.toLocaleString()} parts`);
   } catch (e) {
-    box.textContent = e.message;
+    if (ticket !== EDIT.loads) return;
+    box.textContent = e.message + (EDIT.track ? ' Still showing the track loaded before.' : '');
     box.hidden = false;
     log(e.message, 'err');
   }
@@ -171,7 +173,10 @@ function editLoadFromBox() {
 }
 
 // ── Items ──
-function editLoadImage(file) {
+async function editLoadImage(file) {
+  const problem = await imageFileProblem(file).catch(() => null);
+  if (problem?.fatal) throw new Error(problem.msg);
+  if (problem) toast(problem.msg);
   return new Promise((res, rej) => {
     const url = URL.createObjectURL(file), img = new Image();
     img.onload = () => { URL.revokeObjectURL(url); res(img); };
@@ -202,8 +207,14 @@ function editAddModel() {
   const lines = typeof buildModelLines === 'function' && modelState.vox && modelState.voxKey === modelKey(modelState.layout) && !modelState.pending ? buildModelLines() : [];
   const parts = lines.filter(l => l.id !== BLOCK.START);
   if (!parts.length) { toast('Build a model in the 3D Model tab first (choose a file there)'); return; }
+  // (its lowest tile on the ground: a Block on its side reaches 2 units below its own position)
   let mx = Infinity, mz = Infinity, my = Infinity;
-  eachLinePoint(parts, (x, y, z) => { if (x < mx) mx = x; if (y < my) my = y; if (z < mz) mz = z; });
+  for (const l of parts) {
+    const tl = editPartTiles(l.id, l.rot || 0, l.axis || 0);
+    let low = 0;
+    for (let k = 1; k < tl.length; k += 3) low = Math.min(low, tl[k]);
+    eachLinePoint([l], (x, y, z) => { if (x < mx) mx = x; if (y + low < my) my = y + low; if (z < mz) mz = z; });
+  }
   const rel = moveLines(parts, 0, 0, 0, -mx, -my, -mz);
   const it = { uid: ++EDIT.uid, type: 'model', name: modelState.mesh?.name || '3D model', rel, env: modelState.colours?.env, turn: 0, x: null, y: 0, z: null };
   editBuildItem(it);
@@ -236,8 +247,9 @@ function editBuildItem(it) {
   if (!t) return;
   if (it.type === 'preview') editBuildPreview(it, t);
   else if (it.type === 'painting') editBuildPainting(it, t);
-  else if (it.type === 'scenery') editBuildScenery(it, t);
+  else if (it.type === 'scenery') { editBuildScenery(it, t); return; }
   else editPlaceModel(it, t);
+  it.ver = (it.ver || 0) + 1;   // (the scenery keeps clear of it: rebuilt when this changes)
 }
 
 function editBuildPreview(it, t) {
@@ -366,6 +378,10 @@ function editPlaceModel(it, t) {
 }
 
 function editBuildScenery(it, t) {
+  // (only when something it depends on changed: a big track's scenery takes a moment)
+  const deps = [EDIT.loads, it.style, it.density, it.spread, it.seed, ...EDIT.items.filter(o => o !== it && o.type !== 'scenery').map(o => `${o.uid}:${o.ver}`)].join('|');
+  if (it.deps === deps && it.lines) return;
+  it.deps = deps;
   // keep out: the track's columns, the other items', the car's view of a painting, and the whole square under
   // a map-preview picture (the preview ignores height: a block under it would show in the picture)
   const cols = new Set(t.top.keys());
@@ -418,6 +434,12 @@ function editBuildScenery(it, t) {
 }
 
 /** Tiles of an item's parts that land on the track's tiles. */
+/** editClashes, counted again only when the item or the track changed (the map redraws on every move). */
+function editClashCount(it) {
+  const key = `${EDIT.loads}:${it.type === 'scenery' ? it.deps : it.ver}`;
+  if (it.clashKey !== key) { it.clashKey = key; it.clash = it.lines && EDIT.track ? editClashes(it) : 0; }
+  return it.clash;
+}
 function editClashes(it) {
   const t = EDIT.track;
   let n = 0;
@@ -534,7 +556,7 @@ function editRenderItems() {
     b.type = 'button';
     b.className = 'edit-item' + (i === EDIT.sel ? ' on' : '');
     const label = { preview: 'Map preview', painting: 'Painting', model: '3D model', scenery: 'Scenery' }[it.type];
-    const clash = it.lines && EDIT.track ? editClashes(it) : 0;
+    const clash = editClashCount(it);
     b.innerHTML = `<b></b><span></span>`;
     b.firstChild.textContent = label;
     b.lastChild.textContent = it.name + (clash ? ` · ${clash} parts on the track!` : '');
@@ -579,7 +601,7 @@ function editRenderSelected() {
     notes.push(EDIT.items.some(o => o.type === 'preview') ? 'It shows in the map preview like every part, but never under the sky picture.' : 'Like every part, it shows in the map preview.');
   }
   if (it.type === 'model' && it.env && it.env !== editEnvName()) notes.push(`Its colours were matched for ${it.env}; the track is ${editEnvName()}.`);
-  const clash = editClashes(it);
+  const clash = editClashCount(it);
   if (clash) notes.push(`${clash} of its parts are on the track's own parts - move it.`);
   $('editItemNote').textContent = notes.join(' ');
   $('editItemNote').classList.toggle('warn-hint', !!clash);
@@ -724,7 +746,7 @@ function editDraw() {
       ctx.fillStyle = 'rgba(255,122,47,0.55)';
       ctx.fillRect(x0, z0, x1 - x0, z1 - z0);
     }
-    const on = i === EDIT.sel, clash = editClashes(it) > 0;
+    const on = i === EDIT.sel, clash = editClashCount(it) > 0;
     ctx.strokeStyle = clash ? '#ff4d4d' : on ? '#ff7a2f' : 'rgba(255,255,255,0.5)';
     ctx.lineWidth = on ? 2 : 1;
     ctx.setLineDash(on ? [] : [4, 3]);
@@ -840,19 +862,34 @@ function editPartRgb() {
   return (id, color) => START_IDS.has(id) ? EDIT_COLORS.start : CHECKPOINT_IDS.has(id) ? EDIT_COLORS.cp : EDIT_FINISH_IDS.has(id) ? EDIT_COLORS.finish
     : family.has(id) ? byColour.get(color) || [150, 156, 168] : [150, 156, 168];
 }
+function editSceneKey() {
+  return EDIT.items.map(it => `${it.uid}:${it.px},${it.pz},${it.x},${it.z},${it.y},${it.turn},${it.side},${it.push},${it.lift},${it.res},${it.dither},${it.lightBest},${it.style},${it.density},${it.spread},${it.seed}`).join('|') + '#' + EDIT.track.parts.length + EDIT.track.name;
+}
 function editScene() {
   const t = EDIT.track;
   if (!t || EDIT.view.mode === 'map' || typeof TRACK_SHAPES === 'undefined' || !trackView.ok) return;
   trackView.setMode(EDIT.view.mode === 'start' ? 'start' : 'orbit');
-  // (rebuilt only when the parts changed)
-  const key = EDIT.items.map(it => `${it.uid}:${it.px},${it.pz},${it.x},${it.z},${it.y},${it.turn},${it.side},${it.push},${it.lift},${it.res},${it.dither},${it.lightBest},${it.style},${it.density},${it.spread},${it.seed}`).join('|') + '#' + t.parts.length + t.name;
-  if (key !== EDIT.sceneKey) {
-    EDIT.sceneKey = key;
-    const rgb = editPartRgb(), parts = t.parts.map(p => ({ ...p, rgb: rgb(p.id, p.color) }));
-    for (const it of EDIT.items) eachLinePoint(it.lines, (x, y, z, l) => parts.push({ id: l.id, x, y, z, rot: l.rot || 0, axis: l.axis || 0,
-      rgb: it.type === 'preview' && !CHECKPOINT_IDS.has(l.id) && !EDIT_FINISH_IDS.has(l.id) ? PREVIEW_COLORS.base[editEnvName()] : rgb(l.id, l.color || 0) }));
-    trackView.setScene(parts, { groundRgb: groundRgb(editEnvName()), start: t.start });
-  } else trackView.draw();
+  // rebuilt only when the parts changed, once a burst of changes is over (a big track takes a moment)
+  if (editSceneKey() !== EDIT.sceneKey) {
+    clearTimeout(EDIT.sceneTimer);
+    EDIT.sceneTimer = setTimeout(editBuildScene, EDIT.sceneKey ? 150 : 0);
+    $('editInfo').textContent = 'Updating the 3D view…';
+    return;
+  }
+  trackView.draw();
+  editSceneInfo();
+}
+function editBuildScene() {
+  const t = EDIT.track;
+  if (!t || EDIT.view.mode === 'map' || !trackView.ok) return;
+  EDIT.sceneKey = editSceneKey();
+  const rgb = editPartRgb(), parts = t.parts.map(p => ({ ...p, rgb: rgb(p.id, p.color) }));
+  for (const it of EDIT.items) eachLinePoint(it.lines, (x, y, z, l) => parts.push({ id: l.id, x, y, z, rot: l.rot || 0, axis: l.axis || 0,
+    rgb: it.type === 'preview' && !CHECKPOINT_IDS.has(l.id) && !EDIT_FINISH_IDS.has(l.id) ? PREVIEW_COLORS.base[editEnvName()] : rgb(l.id, l.color || 0) }));
+  trackView.setScene(parts, { groundRgb: groundRgb(editEnvName()), start: t.start });
+  editSceneInfo();
+}
+function editSceneInfo() {
   $('editInfo').textContent = EDIT.view.mode === 'start' ? 'The view from the car at the start (fog as in the game)'
     : `${trackView.triangles.toLocaleString()} triangles · drag to turn, right-drag to move, scroll to zoom`;
 }

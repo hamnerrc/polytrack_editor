@@ -301,6 +301,23 @@ async function builderTests() {
       await checkErrors();
     }
   }
+  // scenery at its most: every style around a long random track
+  for (const [st, env] of [['nature', '0'], ['nature', '1'], ['nature', '2'], ['city', '0']]) {
+    step = `build scenery ${st} env ${env}, density 100, spread 40, around a 3000-piece track`;
+    await setFields(tool, { buildStyle: 'road', rndLen: 3000, rndSeed: 7, rndCurves: 1, rndHills: 1 });
+    await tool.evaluate(() => randomTrack(false));
+    await settle(120000);
+    const [, ms] = await timed(step, async () => { await setFields(tool, { buildScenery: st, buildEnv: env, buildSceneryDensity: 100, buildScenerySpread: 40 }); return settle(120000); });
+    const info = await tool.evaluate(() => ({ n: state.build.scenery.length, text: $('buildSceneryInfo').textContent, pieces: build.pieces.length }));
+    if (info.n > 20600) issue(`${info.n} scenery parts, over the cap`);
+    if (!info.n) issue('no scenery');
+    const d = await checkCode({ starts: 1 });
+    console.log(`  · ${step}: ${ms} ms, ${info.text} ${d?.n} parts`);
+    await checkErrors();
+  }
+  await setFields(tool, { buildScenery: 'none' });
+  await settle(60000);
+
   // extra blocks: every 10th block type, then big counts
   const opts = await tool.evaluate(() => [...$('exBlock').options].map(o => o.value));
   const picks = [...opts.filter((_, i) => i % 10 === 0).map(v => [v, 1, 1, 1]), [opts[0], 500, 1, 1], [opts[0], 500, 500, 1]];
@@ -415,7 +432,9 @@ async function uploadModel(...files) {
 async function modelSettled(label) {
   const t0 = Date.now();
   try {
-    await tool.waitForFunction(() => !modelState.workerBusy && !$('modelBadge').textContent.startsWith('Building'), { timeout: 60000, polling: 200 });
+    // (the blocks built for the settings as they are now, not the ones before a change was picked up)
+    await tool.waitForFunction(() => !modelState.workerBusy && !modelState.pending && !$('modelBadge').textContent.startsWith('Building') 
+      && (!modelState.mesh || modelState.voxKey === modelKey(modelLayout()) || /Too big/.test($('modelBadge').textContent)), { timeout: 60000, polling: 200 });
   } catch { issue(`${label}: blocks not built within 60 s`); }
   const ms = await settle(60000) + (Date.now() - t0);
   const s = await tool.evaluate(() => ({ n: modelState.vox?.n ?? null, side: modelState.layout?.side, badge: $('modelBadge').textContent,
@@ -649,18 +668,153 @@ async function modelTests() {
   }
 }
 
+// ── Track Editor ───────────────────────────────────────────────────────────
+async function editorTests() {
+  await tool.evaluate(() => switchMode('build'));
+  await setFields(tool, { buildStyle: 'road', buildScenery: 'none' });
+  await tool.evaluate(() => setRecipe('S4 R2 U1 S3 L1 S3 D1 S4'));
+  await settle(60000);
+  const small = await tool.evaluate(() => state.code);
+  await setFields(tool, { rndLen: 3000, rndSeed: 7, rndCurves: 1, rndHills: 1 });
+  await tool.evaluate(() => randomTrack(false));
+  await settle(120000);
+  const big = await tool.evaluate(() => state.code);
+  await tool.evaluate(() => switchMode('edit'));
+  const load = code => tool.evaluate(async c => {
+    const t0 = performance.now(); await editLoadCode(c, { quiet: true });
+    return { ms: Math.round(performance.now() - t0), parts: EDIT.track?.parts.length, err: $('editError').hidden ? '' : $('editError').textContent };
+  }, code);
+  // hostile codes: a message every time, never a JS error; good ones (whitespace, line breaks) load
+  for (const [label, code, good] of [['empty', ''], ['spaces', '   '], ['prefix only', 'PolyTrack1'], ['other version', 'PolyTrack3abc'], ['emoji', '🚗'.repeat(1000)],
+    ['1 MB of letters', 'PolyTrack1' + 'a'.repeat(1e6)], ['line breaks every 60', small.replace(/(.{60})/g, '$1\n'), true], ['spaces around', `  ${small}\n\n`, true],
+    ['twice in a row', small + small], ['cut short', small.slice(0, -10)], ['one letter changed', small.slice(0, 40) + (small[40] === 'a' ? 'b' : 'a') + small.slice(41)]]) {
+    step = `editor code: ${label}`;
+    await tool.evaluate(() => { EDIT.track = null; });
+    const r = await load(code);
+    if (good && !r.parts) issue(`does not load: ${r.err}`);
+    if (!r.parts && !r.err) issue('no track and no message');
+    if (r.ms > 20000) issue(`took ${r.ms} ms`);
+    console.log(`  · ${step}: ${r.parts ? r.parts + ' parts' : 'says "' + r.err + '"'} (${r.ms} ms)`);
+    await checkErrors();
+  }
+
+  step = 'editor: every item at its biggest on a 3000-piece track';
+  {
+    const r = await load(big);
+    const pic = await makeImage('editor-pic.png', 320, 240, 'gradient');
+    for (const input of ['#editAddPreview', '#editAddPainting']) {
+      const n = await tool.evaluate(() => EDIT.items.length);
+      await (await tool.$(input)).uploadFile(pic);
+      await tool.waitForFunction(n => EDIT.items.length > n, { timeout: 60000 }, n).catch(() => issue(`${input}: no item added`));
+      await tool.evaluate(() => editSet('res', 256));
+    }
+    await tool.evaluate(() => { editAddModel(); editAddScenery(); editSet('density', 100); editSet('spread', 40); });
+    const [, ms] = await timed(step, () => settle(180000));
+    const info = await tool.evaluate(() => ({ items: EDIT.items.map(i => `${i.type} ${i.lines.reduce((m, l) => m + (l.packed ? l.packed.length / 3 : l.points.length), 0)} parts, clash ${editClashes(i)}`), added: EDIT.items.reduce((n, it) => n + it.lines.reduce((m, l) => m + (l.packed ? l.packed.length / 3 : l.points.length), 0), 0) }));
+    if (info.items.some(t => !t.endsWith('clash 0'))) issue('an item on the track: ' + info.items.join('; '));
+    const d = await checkCode({ starts: 1, parts: r.parts + info.added });
+    console.log(`  · ${step}: ${ms} ms; ${info.items.join('; ')}; ${d?.n ?? d?.decoded} parts in the code`);
+    await checkErrors();
+  }
+
+  step = 'editor: rapid changes (seed, moves, views)';
+  {
+    const t0 = Date.now(), slow = {};
+    for (let i = 0; i < 40; i++) {
+      const ms = await tool.evaluate(i => {
+        const t = [performance.now()];
+        EDIT.sel = i % EDIT.items.length;
+        const it = EDIT.items[EDIT.sel];
+        if (it.type === 'scenery') editSet('seed', i);
+        else if (it.type === 'preview') editSet('px', it.px + 3);
+        else if (it.type === 'painting') editSet('push', (i * 7) % 60 - 10);
+        else editTurnModel(1);
+        t.push(performance.now());
+        editSetView(['map', '3d', 'start'][i % 3]);
+        t.push(performance.now());
+        return { [it.type]: t[1] - t[0], ['view ' + ['map', '3d', 'start'][i % 3]]: t[2] - t[1] };
+      }, i);
+      for (const [k, v] of Object.entries(ms)) slow[k] = Math.max(slow[k] || 0, Math.round(v));
+    }
+    console.log(`    slowest of each: ${JSON.stringify(slow)} ms`);
+    for (const [k, v] of Object.entries(slow)) if (v > 10000) issue(`${k} took ${(v / 1000).toFixed(1)} s`);
+    await tool.evaluate(() => editSetView('map'));
+    await settle(180000);
+    const d = await checkCode({ starts: 1 });
+    console.log(`  · ${step}: ${Date.now() - t0} ms, ${d?.n ?? d?.decoded} parts`);
+    await checkErrors();
+  }
+
+  step = 'editor: another track loaded with the items in place';
+  {
+    const r = await load(small);
+    await settle(120000);
+    const clash = await tool.evaluate(() => EDIT.items.map(i => editClashes(i)).reduce((a, b) => a + b, 0));
+    if (clash) issue(`${clash} item tiles on the new track`);
+    await checkCode({ starts: 1 });
+    console.log(`  · ${step}: ${r.parts} track parts, ${clash} clashes`);
+    await checkErrors();
+  }
+
+  step = 'editor: two codes loaded at once (the last one wins)';
+  {
+    const n = await tool.evaluate(async (a, b) => { const p = editLoadCode(a, { quiet: true }); await editLoadCode(b, { quiet: true }); await p; return EDIT.track.parts.length; }, big, small);
+    const want = (await load(small)).parts;
+    if (n !== want) issue(`the track shown has ${n} parts, the last code ${want}`);
+    await settle(120000);
+    await checkErrors();
+  }
+
+  step = 'editor: everything removed';
+  {
+    await tool.evaluate(() => { while (EDIT.items.length) editRemoveItem(0); });
+    await settle(60000);
+    const n = (await load(small)).parts;
+    await settle(60000);
+    await checkCode({ starts: 1, parts: n });
+    await checkErrors();
+  }
+
+  step = 'editor: items with no track';
+  await tool.evaluate(() => { EDIT.track = null; editAddScenery(); editAddModel(); editRefresh(); });
+  await settle(60000);
+  await checkErrors();
+}
+
+// ── Test Tracks ────────────────────────────────────────────────────────────
+async function testsTabTests() {
+  await tool.evaluate(() => switchMode('tests'));
+  const list = await tool.evaluate(() => testTracks().map(t => ({ name: t.name, parts: t.parts })));
+  for (let i = 0; i < list.length; i++) {
+    step = `tests tab: ${list[i].name}`;
+    await tool.evaluate(i => selectTestTrack(i), i);
+    await settle(60000);
+    await checkCode({ starts: 1, parts: list[i].parts });
+    await checkErrors();
+  }
+  step = 'tests tab: copy the lines (clipboard blocked on file://)';
+  for (const all of [false, true]) {
+    await tool.evaluate(all => copyReplayLine(all), all);
+    await sleep(500);
+    const box = await tool.evaluate(() => ({ shown: !$('ttLineBox').hidden, len: $('ttLineBox').value.length, toast: $('toast').textContent }));
+    if (!box.shown && !/Copied/.test(box.toast)) issue(`no line to copy (${box.toast})`);
+    console.log(`  · ${step} (${all ? 'all' : 'one'}): ${box.shown ? `box with ${box.len.toLocaleString()} characters` : box.toast}`);
+    await checkErrors();
+  }
+}
+
 // ── Whole page ─────────────────────────────────────────────────────────────
 async function pageTests() {
   step = 'page mode/theme/resize churn';
   for (let i = 0; i < 30; i++) {
-    await tool.evaluate(i => { switchMode(['kml', 'build', 'pixel', 'model'][i % 4]); if (i % 4 === 0) $('themeBtn').click(); }, i);
+    await tool.evaluate(i => { switchMode(['kml', 'build', 'pixel', 'model', 'edit', 'tests'][i % 6]); if (i % 6 === 0) $('themeBtn').click(); }, i);
     if (i % 5 === 0) await tool.setViewport({ width: [1280, 390, 1024, 800, 1920][i % 5 === 0 ? (i / 5) % 5 : 0], height: [800, 844, 600, 600, 1080][(i / 5) % 5] });
   }
   await tool.setViewport({ width: 1280, height: 800 });
   await settle(60000);
   await checkErrors();
   step = 'page copy / download with and without code';
-  for (const m of ['kml', 'build', 'pixel', 'model']) {
+  for (const m of ['kml', 'build', 'pixel', 'model', 'edit', 'tests']) {
     await tool.evaluate(m => switchMode(m), m);
     await tool.evaluate(() => { try { copyCode(); } catch (e) { console.error('copy threw ' + e.message); } });
     await sleep(300);
@@ -668,7 +822,7 @@ async function pageTests() {
   }
 }
 
-const sections = { pixel: pixelTests, build: builderTests, kml: kmlTests, model: modelTests, page: pageTests };
+const sections = { pixel: pixelTests, build: builderTests, kml: kmlTests, model: modelTests, edit: editorTests, tests: testsTabTests, page: pageTests };
 for (const [name, fn] of Object.entries(sections)) {
   if (only && !only.split(',').includes(name)) continue;
   console.log(`\n▶ ${name}`);

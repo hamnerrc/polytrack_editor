@@ -9,7 +9,7 @@
 // World: the game's metres (1 unit = 5 m), Y up.
 
 const trackView = (() => {
-  let gl = null, canvas = null, prog = null, loc = {}, frame = 0, obj = null, ground = null, isGL2 = false;
+  let gl = null, canvas = null, prog = null, loc = {}, frame = 0, obj = null, ground = null, isGL2 = false, inst = null;
   const cam = { mode: 'orbit', az: 0.7, el: 0.5, dist: 400, target: [0, 0, 0], start: null };
   const api = { ok: false, cam, loading: null, triangles: 0 };
 
@@ -32,11 +32,12 @@ const trackView = (() => {
       -(xx * e[0] + xy * e[1] + xz * e[2]), -(yx * e[0] + yy * e[1] + yz * e[2]), -(zx * e[0] + zy * e[1] + zz * e[2]), 1]);
   };
   // fog as the game's: smoothstep over 0 .. 2000 units (10 km) of depth along the view, per pixel
-  const VS = `attribute vec3 a_pos; attribute vec4 a_col; attribute vec3 a_nrm; uniform mat4 u_vp; varying vec3 v_col; varying float v_depth;
+  // (a_off: where a part stands - one per part when its shape is drawn for every part at once ("instancing"))
+  const VS = `attribute vec3 a_pos; attribute vec3 a_off; attribute vec4 a_col; attribute vec3 a_nrm; uniform mat4 u_vp; varying vec3 v_col; varying float v_depth;
     void main() {
       float shade = 0.55 + 0.45 * max(dot(normalize(a_nrm), normalize(vec3(0.35, 1.0, 0.6))), 0.0);
       v_col = a_col.rgb * shade;
-      gl_Position = u_vp * vec4(a_pos, 1.0);
+      gl_Position = u_vp * vec4(a_pos + a_off, 1.0);
       v_depth = gl_Position.w;
     }`;
   const FS = `precision highp float; varying vec3 v_col; varying float v_depth; uniform float u_fogOn;
@@ -54,7 +55,12 @@ const trackView = (() => {
     prog = gl.createProgram();
     gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
     gl.linkProgram(prog);
-    for (const a of ['a_pos', 'a_col', 'a_nrm']) loc[a] = gl.getAttribLocation(prog, a);
+    for (const a of ['a_pos', 'a_off', 'a_col', 'a_nrm']) loc[a] = gl.getAttribLocation(prog, a);
+    // instancing (WebGL 2, or the WebGL 1 extension nearly every browser has): each part shape in each turn
+    // is uploaded once and drawn wherever it stands, so a big track costs 16 bytes a part, not its triangles
+    const ext = isGL2 ? null : gl.getExtension('ANGLE_instanced_arrays');
+    if (isGL2) inst = { divisor: (l, d) => gl.vertexAttribDivisor(l, d), draw: (n, k) => gl.drawArraysInstanced(gl.TRIANGLES, 0, n, k) };
+    else if (ext) inst = { divisor: (l, d) => ext.vertexAttribDivisorANGLE(l, d), draw: (n, k) => ext.drawArraysInstancedANGLE(gl.TRIANGLES, 0, n, k) };
     for (const u of ['u_vp', 'u_fogOn']) loc[u] = gl.getUniformLocation(prog, u);
     gl.enable(gl.DEPTH_TEST);
     let drag = null;
@@ -106,42 +112,119 @@ const trackView = (() => {
     const tx = 2 * (q[1] * z - q[2] * y), ty = 2 * (q[2] * x - q[0] * z), tz = 2 * (q[0] * y - q[1] * x);
     return [x + q[3] * tx + q[1] * tz - q[2] * ty, y + q[3] * ty + q[2] * tx - q[0] * tz, z + q[3] * tz + q[0] * ty - q[1] * tx];
   };
+  /** A part's mesh in one of its 24 turns: vertices turned once, a normal per triangle, its bounds. */
+  const turnedCache = new Map();
+  function turnedMesh(id, axis, rot) {
+    const key = id * 32 + axis * 4 + rot;
+    let o = turnedCache.get(key);
+    if (o) return o;
+    const m = partMesh(id);
+    if (!m) return null;
+    const q = PART_QUATS[axis][rot], v = new Float32Array(m.pos.length), n = new Float32Array(m.idx.length);
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < v.length; i += 3) {
+      const w = rotate(q, m.pos[i], m.pos[i + 1], m.pos[i + 2]);
+      for (let e = 0; e < 3; e++) { v[i + e] = w[e]; if (w[e] < lo[e]) lo[e] = w[e]; if (w[e] > hi[e]) hi[e] = w[e]; }
+    }
+    for (let k = 0; k < m.idx.length; k += 3) {
+      const a = m.idx[k] * 3, bb = m.idx[k + 1] * 3, c = m.idx[k + 2] * 3;
+      const ux = v[bb] - v[a], uy = v[bb + 1] - v[a + 1], uz = v[bb + 2] - v[a + 2], vx = v[c] - v[a], vy = v[c + 1] - v[a + 1], vz = v[c + 2] - v[a + 2];
+      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      // (hitboxes face either way: light them as if facing up / the light)
+      if (ny < 0 || (ny === 0 && nx + nz < 0)) { nx = -nx; ny = -ny; nz = -nz; }
+      n[k] = nx; n[k + 1] = ny; n[k + 2] = nz;
+    }
+    o = { v, n, idx: m.idx, lo, hi };
+    turnedCache.set(key, o);
+    return o;
+  }
 
   /**
    * The scene: parts [{ id, x, y, z, rot, axis, rgb }] (grid units), the ground's colour, and the start
-   * ({ x, y, z, rot }) for the car's camera. Merged into one triangle list.
+   * ({ x, y, z, rot }) for the car's camera. Merged into one triangle list (plain loops: a big track has
+   * millions of triangles).
    */
-  function setScene(parts, { groundRgb = [80, 130, 80], start = null, center = null } = {}) {
+  /** A turned shape's triangles as GL buffers (one vertex per corner, the triangle's normal on each). */
+  const meshBufs = new Map();
+  function turnedBufs(key, o) {
+    let m = meshBufs.get(key);
+    if (m) return m;
+    const nt = o.idx.length / 3, pos = new Float32Array(nt * 9), nrm = new Float32Array(nt * 9);
+    for (let k = 0; k < o.idx.length; k += 3) for (let c = 0; c < 3; c++) {
+      const j = o.idx[k + c] * 3, P = k * 3 + c * 3;
+      pos[P] = o.v[j]; pos[P + 1] = o.v[j + 1]; pos[P + 2] = o.v[j + 2];
+      nrm[P] = o.n[k]; nrm[P + 1] = o.n[k + 1]; nrm[P + 2] = o.n[k + 2];
+    }
+    const buf = data => { const bf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bf); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); return bf; };
+    m = { pos: buf(pos), nrm: buf(nrm), count: nt * 3 };
+    meshBufs.set(key, m);
+    return m;
+  }
+  function setScene(parts, opts = {}) {
     if (!gl) return;
+    if (!inst) return setSceneMerged(parts, opts);
+    // parts grouped by shape and turn: where each stands and its colour
+    const groups = new Map();
+    for (const p of parts) {
+      const key = p.id * 32 + (p.axis || 0) * 4 + (p.rot || 0);
+      let g = groups.get(key);
+      if (!g) {
+        const o = turnedMesh(p.id, p.axis || 0, p.rot || 0);
+        if (!o) continue;
+        groups.set(key, g = { key, o, n: 0, i: 0 });
+      }
+      g.n++;
+    }
+    for (const g of groups.values()) { g.off = new Float32Array(g.n * 3); g.col = new Uint8Array(g.n * 4); }
+    let tris = 0, lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const p of parts) {
+      const g = groups.get(p.id * 32 + (p.axis || 0) * 4 + (p.rot || 0));
+      if (!g) continue;
+      const i = g.i++, off = [p.x * 5, p.y * 5, p.z * 5];
+      g.off[i * 3] = off[0]; g.off[i * 3 + 1] = off[1]; g.off[i * 3 + 2] = off[2];
+      g.col[i * 4] = p.rgb[0]; g.col[i * 4 + 1] = p.rgb[1]; g.col[i * 4 + 2] = p.rgb[2]; g.col[i * 4 + 3] = 255;
+      for (let e = 0; e < 3; e++) { if (g.o.lo[e] + off[e] < lo[e]) lo[e] = g.o.lo[e] + off[e]; if (g.o.hi[e] + off[e] > hi[e]) hi[e] = g.o.hi[e] + off[e]; }
+    }
+    free(obj);
+    obj = { groups: [], bufs: [] };
+    const buf = data => { const bf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bf); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); obj.bufs.push(bf); return bf; };
+    for (const g of groups.values()) {
+      obj.groups.push({ mesh: turnedBufs(g.key, g.o), off: buf(g.off), col: buf(g.col), n: g.n });
+      tris += g.n * g.o.idx.length / 3;
+    }
+    api.triangles = tris;
+    setGround(lo, hi, opts);
+  }
+  /** Without instancing: every triangle in one list (fine for small tracks). */
+  function setSceneMerged(parts, opts) {
     let tris = 0;
     for (const p of parts) { const m = partMesh(p.id); if (m) tris += m.idx.length / 3; }
     const pos = new Float32Array(tris * 9), col = new Uint8Array(tris * 12), nrm = new Float32Array(tris * 9);
     let t = 0, lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
     for (const p of parts) {
-      const m = partMesh(p.id);
-      if (!m) continue;
-      const q = PART_QUATS[p.axis || 0][p.rot || 0], ox = p.x * 5, oy = p.y * 5, oz = p.z * 5, [r, g, b] = p.rgb;
-      const w = m.pos.map((_, i) => 0);   // (world vertices of this part)
-      for (let i = 0; i < m.pos.length; i += 3) { const v = rotate(q, m.pos[i], m.pos[i + 1], m.pos[i + 2]); w[i] = v[0] + ox; w[i + 1] = v[1] + oy; w[i + 2] = v[2] + oz; }
-      for (let k = 0; k < m.idx.length; k += 3, t++) {
-        const a = m.idx[k] * 3, bb = m.idx[k + 1] * 3, c = m.idx[k + 2] * 3;
-        const ux = w[bb] - w[a], uy = w[bb + 1] - w[a + 1], uz = w[bb + 2] - w[a + 2], vx = w[c] - w[a], vy = w[c + 1] - w[a + 1], vz = w[c + 2] - w[a + 2];
-        let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-        // (hitboxes face either way: light them as if facing up / the light)
-        if (ny < 0 || (ny === 0 && nx + nz < 0)) { nx = -nx; ny = -ny; nz = -nz; }
-        for (const [j, s] of [[a, 0], [bb, 1], [c, 2]]) {
-          pos.set([w[j], w[j + 1], w[j + 2]], t * 9 + s * 3);
-          nrm.set([nx, ny, nz], t * 9 + s * 3);
-          col.set([r, g, b, 255], t * 12 + s * 4);
-          for (let e = 0; e < 3; e++) { lo[e] = Math.min(lo[e], w[j + e]); hi[e] = Math.max(hi[e], w[j + e]); }
+      const o = turnedMesh(p.id, p.axis || 0, p.rot || 0);
+      if (!o) continue;
+      const ox = p.x * 5, oy = p.y * 5, oz = p.z * 5, [r, g, b] = p.rgb, { v, n, idx } = o;
+      for (let k = 0; k < idx.length; k += 3, t++) {
+        const nx = n[k], ny = n[k + 1], nz = n[k + 2];
+        for (let s = 0; s < 3; s++) {
+          const j = idx[k + s] * 3, P = t * 9 + s * 3, C = t * 12 + s * 4;
+          pos[P] = v[j] + ox; pos[P + 1] = v[j + 1] + oy; pos[P + 2] = v[j + 2] + oz;
+          nrm[P] = nx; nrm[P + 1] = ny; nrm[P + 2] = nz;
+          col[C] = r; col[C + 1] = g; col[C + 2] = b; col[C + 3] = 255;
         }
       }
+      const off = [ox, oy, oz];
+      for (let e = 0; e < 3; e++) { if (o.lo[e] + off[e] < lo[e]) lo[e] = o.lo[e] + off[e]; if (o.hi[e] + off[e] > hi[e]) hi[e] = o.hi[e] + off[e]; }
     }
     free(obj);
     obj = { count: tris * 3, bufs: [] };
     const buf = data => { const bf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, bf); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); obj.bufs.push(bf); return bf; };
     obj.pos = buf(pos); obj.col = buf(col); obj.nrm = buf(nrm);
     api.triangles = tris;
+    setGround(lo, hi, opts);
+  }
+  function setGround(lo, hi, { groundRgb = [80, 130, 80], start = null, center = null } = {}) {
     // the ground: a big square under it all
     if (!isFinite(lo[0])) { lo = [-100, 0, -100]; hi = [100, 10, 100]; }
     const cx = (lo[0] + hi[0]) / 2, cz = (lo[2] + hi[2]) / 2, R = Math.max(hi[0] - lo[0], hi[2] - lo[2]) * 2 + 4000;
@@ -186,11 +269,23 @@ const trackView = (() => {
     gl.useProgram(prog);
     gl.uniformMatrix4fv(loc.u_vp, false, vp);
     gl.uniform1f(loc.u_fogOn, cam.mode === 'start' ? 1 : 0);
+    const attr = (l, b, n, type, norm) => { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, n, type, norm, 0, 0); };
     for (const o of [ground, obj]) {
       if (!o) continue;
-      gl.bindBuffer(gl.ARRAY_BUFFER, o.pos); gl.enableVertexAttribArray(loc.a_pos); gl.vertexAttribPointer(loc.a_pos, 3, gl.FLOAT, false, 0, 0);
-      gl.bindBuffer(gl.ARRAY_BUFFER, o.col); gl.enableVertexAttribArray(loc.a_col); gl.vertexAttribPointer(loc.a_col, 4, gl.UNSIGNED_BYTE, true, 0, 0);
-      gl.bindBuffer(gl.ARRAY_BUFFER, o.nrm); gl.enableVertexAttribArray(loc.a_nrm); gl.vertexAttribPointer(loc.a_nrm, 3, gl.FLOAT, false, 0, 0);
+      if (o.groups) {   // one draw per shape and turn, at every place it stands
+        for (const g of o.groups) {
+          attr(loc.a_pos, g.mesh.pos, 3, gl.FLOAT, false); attr(loc.a_nrm, g.mesh.nrm, 3, gl.FLOAT, false);
+          attr(loc.a_off, g.off, 3, gl.FLOAT, false); inst.divisor(loc.a_off, 1);
+          attr(loc.a_col, g.col, 4, gl.UNSIGNED_BYTE, true); inst.divisor(loc.a_col, 1);
+          inst.draw(g.mesh.count, g.n);
+        }
+        inst.divisor(loc.a_off, 0); inst.divisor(loc.a_col, 0);
+        continue;
+      }
+      gl.disableVertexAttribArray(loc.a_off); gl.vertexAttrib3f(loc.a_off, 0, 0, 0);
+      attr(loc.a_pos, o.pos, 3, gl.FLOAT, false);
+      attr(loc.a_col, o.col, 4, gl.UNSIGNED_BYTE, true);
+      attr(loc.a_nrm, o.nrm, 3, gl.FLOAT, false);
       gl.drawArrays(gl.TRIANGLES, 0, o.count);
     }
   }

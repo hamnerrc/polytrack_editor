@@ -384,8 +384,23 @@ lazy-loaded, made by tests/polytrack/dump-track-shapes.mjs); the encoder now wri
       that join the track, scenery on the Pixel Art / 3D Model tabs.
 
 #### 14. Extensive testing of every part and file type
-- [ ] Every mode, every file type (images, KML, STL ascii/binary, 3MF, GLB, glTF, OBJ+MTL, PLY, zip,
-      folders), damaged files; full `npm test` + stress. Fix findings, push.
+- [x] `node files-sweep.mjs` (no game, 43 checks): every file type through the page's own inputs. Found +
+      fixed: KML errors were plain status text (now red, and under the input); an empty .kml said nothing;
+      a cut-short PNG / WebP showed as a blank picture ("Nothing to build") - now refused with a message
+      (lib: ui.js `imageFileProblem`; a JPEG without its end marker builds with a warning). Added: KMZ,
+      Google Earth GPS tracks (gx:Track), a file of pins. The sweep's own bug: its model wait missed the
+      tab's "Still using …" note.
+- [x] Editor: two codes loaded quickly could finish out of order (the older won) - a load ticket now.
+- [x] stress.mjs: new sections edit / tests and builder scenery at its most; all sections run 2026-12-09.
+      Found + fixed: (1) the editor put a model 2 units underground when its lowest parts were Blocks on
+      their side (placed by the lowest position, not the lowest tile) - edit-ui.mjs checks it now;
+      (2) on a 3000-piece track with 130k added parts the 3D view made 11.6 M triangles (~1 GB of buffers,
+      13 s a build, every change): now instanced (each shape × turn uploaded once, 16 bytes a part; 30 ms),
+      rebuilt once after a burst of changes; scenery rebuilt only when its inputs change, clash counts cached
+      (map redraw 200 → 17 ms); (3) the stress model step read the code before a size change was picked up
+      (test race). Not a bug: an idle page with a model stays healthy (12 min probe).
+- [x] Re-run: stress edit,tests 0 issues (slowest change 1.2 s, was 11 s); run.mjs kml 8/8, "track editor" 2/2,
+      pixel in-game 1/1. Pushed 2026-12-09.
 
 ## Notes
 - Test browsers block the game's server (`GAME_SERVERS` in lib.mjs: vps.kodub.com), so no test or bot

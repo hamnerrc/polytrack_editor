@@ -71,6 +71,24 @@ function toggleDebug() {
   $('dbgToggle').textContent = panel.hidden ? 'Log' : 'Hide log';
 }
 
+/**
+ * A picture file that is cut short (a download that stopped, a damaged copy): browsers still show the
+ * part they have, blank below, so check the file's own end. A PNG ends with its IEND chunk and a WebP
+ * says its length: without them the picture is refused ({ fatal }). A JPEG without its end marker
+ * usually still shows whole: only a warning. null when the file looks complete (or is another type).
+ */
+async function imageFileProblem(file) {
+  const b = new Uint8Array(await file.arrayBuffer()), cut = `"${file.name}" is cut short (damaged): only part of the picture is in the file.`;
+  const has = (seq, from = 0) => { outer: for (let i = b.length - seq.length; i >= from; i--) { for (let k = 0; k < seq.length; k++) if (b[i + k] !== seq[k]) continue outer; return true; } return false; };
+  if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47)
+    return has([0x49, 0x45, 0x4e, 0x44], 8) ? null : { fatal: true, msg: cut + ' Save or download it again.' };
+  if (b.length >= 12 && String.fromCharCode(...b.subarray(0, 4)) === 'RIFF' && String.fromCharCode(...b.subarray(8, 12)) === 'WEBP')
+    return b.length >= 8 + (b[4] | b[5] << 8 | b[6] << 16 | b[7] << 24 >>> 0) ? null : { fatal: true, msg: cut + ' Save or download it again.' };
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff)
+    return has([0xff, 0xd9], 2) ? null : { fatal: false, msg: cut + ' The bottom of the picture may be missing.' };
+  return null;
+}
+
 /** Report an error to the status line, debug console and toast. */
 function reportError(e, { quiet = false } = {}) {
   console.error(e);

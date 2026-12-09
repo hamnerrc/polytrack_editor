@@ -115,6 +115,7 @@ function rebuildTrack() {
     build.layout = build.layout || layoutTrack([], opts);
   }
   build.extraParts = extraParts();
+  build.scenery = buildScenery();
   refreshBuildUI();
   scheduleCode('build');
 }
@@ -148,7 +149,7 @@ function refreshBuildStats() {
   const metres = lay.blocks * CS * UNIT_METRES;
   const [mnY, mxY] = minMax(lay.parts.map(p => p.y));
   setStat('A', build.pieces.length.toLocaleString());
-  setStat('B', (lay.parts.length + build.extraParts.length).toLocaleString());
+  setStat('B', (lay.parts.length + build.extraParts.length + build.scenery.length).toLocaleString());
   setStat('C', metres >= 1000 ? (metres / 1000).toFixed(2) + ' km' : Math.round(metres) + ' m');
   setStat('D', (mxY - mnY) * UNIT_METRES + ' m');
 }
@@ -211,6 +212,35 @@ function addExtra() {
 
 function removeExtra(i) { build.extras.splice(i, 1); rebuildTrack(); }
 
+// ── Scenery (js/scenery.js) ────────────────────────
+function sceneryOptions() {
+  return {
+    style: $('buildScenery').value, env: int('buildEnv', 0, 0, 2),
+    density: int('buildSceneryDensity', 40, 1, 100), spread: int('buildScenerySpread', 10, 2, 40), seed: int('buildScenerySeed', 1),
+  };
+}
+const SCENERY_NAMES = { tree: ['tree', 'trees'], pine: ['pine', 'pines'], palm: ['palm', 'palms'], bush: ['bush', 'bushes'], rock: ['rock', 'rocks'],
+  hill: ['hill', 'hills'], dune: ['dune', 'dunes'], mesa: ['mesa', 'mesas'], building: ['building', 'buildings'] };
+/** Scenery around the laid track and extra blocks: parts { id, rot, x, y, z, color, kind: 'scenery' }. */
+function buildScenery() {
+  const o = sceneryOptions(), info = $('buildSceneryInfo');
+  $('buildSceneryOpts').hidden = o.style === 'none';
+  if (o.style === 'none' || build.error || !build.layout?.parts.length) { info.textContent = ''; return []; }
+  const tiles = [...build.layout.parts, ...build.extraParts].map(p => p.tiles || (p.tiles = partTiles(p.id, p.rot, p.x, p.y, p.z)));
+  const { cols, ground } = sceneryColumns(tiles);
+  const sc = makeScenery(cols, ground, o);
+  const list = Object.entries(sc.objects).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n.toLocaleString()} ${SCENERY_NAMES[k][n === 1 ? 0 : 1]}`);
+  info.textContent = sc.parts.length ? `${list.join(', ')}: ${sc.parts.length.toLocaleString()} blocks${sc.capped ? ' (as many as one track should carry: lower the density or spread)' : ''}.`
+    : 'No room for scenery: raise the spread.';
+  return sc.parts.map(p => ({ ...p, kind: 'scenery' }));
+}
+function newScenery() {
+  $('buildScenerySeed').value = Math.floor(Math.random() * 1e6);
+  rebuildTrack();
+}
+/** RGB of a block colour (Summer light) for the map. */
+const sceneryRgb = (() => { let m; return c => (m ??= new Map(PIXEL_PALETTE.Summer.filter(p => p.id === 29 && !p.axis).map(p => [p.color, p.rgb]))).get(c) || [120, 130, 140]; })();
+
 function extraParts() {
   const out = [];
   for (const e of build.extras) {
@@ -254,13 +284,13 @@ function drawBuild() {
   // Bounds over every tile (tile t spans [t, t + 1) units; block anchors sit on tile 0)
   const all = [...lay.parts, ...build.extraParts];
   let mnX = Infinity, mxX = -Infinity, mnZ = Infinity, mxZ = -Infinity, mnY = Infinity, mxY = -Infinity;
-  for (const p of all) {
+  for (const p of [...all, ...build.scenery]) {
     if (!p.tiles) p.tiles = partTiles(p.id, p.rot, p.x, p.y, p.z);
     for (let i = 0; i < p.tiles.length; i += 3) {
       const x = p.tiles[i], z = p.tiles[i + 2];
       if (x < mnX) mnX = x; if (x > mxX) mxX = x; if (z < mnZ) mnZ = z; if (z > mxZ) mxZ = z;
     }
-    if (p.kind !== 'extra') { if (p.y < mnY) mnY = p.y; if (p.y > mxY) mxY = p.y; }
+    if (p.kind !== 'extra' && p.kind !== 'scenery') { if (p.y < mnY) mnY = p.y; if (p.y > mxY) mxY = p.y; }
   }
   mxX += 1; mxZ += 1;
   const pad = 34;
@@ -277,6 +307,17 @@ function drawBuild() {
     for (let x = Math.floor((-offX / sc + 2) / CS) * CS - 2; X(x) < W; x += CS) { ctx.moveTo(Math.round(X(x)) + .5, 0); ctx.lineTo(Math.round(X(x)) + .5, H); }
     for (let z = Math.floor((-offY / sc + 2) / CS) * CS - 2; Y(z) < H; z += CS) { ctx.moveTo(0, Math.round(Y(z)) + .5); ctx.lineTo(W, Math.round(Y(z)) + .5); }
     ctx.stroke();
+  }
+
+  // Scenery under everything, in its colours (the top of each block cell shows)
+  if (build.scenery.length) {
+    ctx.globalAlpha = 0.75;
+    for (const p of [...build.scenery].sort((a, b) => a.y - b.y)) {
+      const [r, g, b] = sceneryRgb(p.color);
+      ctx.fillStyle = `rgb(${r},${g},${b})`;
+      ctx.fillRect(X(p.x - 2), Y(p.z - 2), CS * sc + 0.5, CS * sc + 0.5);
+    }
+    ctx.globalAlpha = 1;
   }
 
   // Parts: low → high so bridges are drawn over the road below; colour = height (blue low, orange high)
@@ -355,6 +396,13 @@ async function generateBuild() {
   const lay = build.layout;
   const lines = lay.toLines();
   for (const p of build.extraParts) lines.push({ id: p.id, rot: p.rot, points: [{ x: p.x, y: p.y, z: p.z }] });
+  const scenery = new Map();
+  for (const p of build.scenery) {
+    const k = `${p.id},${p.rot},${p.color}`;
+    if (!scenery.has(k)) scenery.set(k, { id: p.id, rot: p.rot, color: p.color, points: [] });
+    scenery.get(k).points.push({ x: p.x, y: p.y, z: p.z });
+  }
+  lines.push(...scenery.values());
   if (!lines.length) { showNoCode('Add some pieces to build a track'); return; }
   dbg(`=== Track Builder: ${build.pieces.length} pieces, ${lay.parts.length} parts ===`);
   emitCode(await encodeTrack(lines, text('buildTrackName', 'My Track'), text('buildAuthor', 'Builder'), int('buildEnv', 0, 0, 2)), lines);
@@ -366,7 +414,7 @@ CODE_MAKERS.build = generateBuild;
 function initBuilder() {
   initBlockPicker();
   recipeBox().addEventListener('input', rebuildTrack);
-  for (const id of ['buildStyle', 'buildWidth', 'buildCpEvery', 'buildFinish']) $(id).addEventListener('change', rebuildTrack);
+  for (const id of ['buildStyle', 'buildWidth', 'buildCpEvery', 'buildFinish', 'buildEnv', 'buildScenery', 'buildSceneryDensity', 'buildScenerySpread', 'buildScenerySeed']) $(id).addEventListener('change', rebuildTrack);
   $('buildExample').addEventListener('change', ev => loadExample(ev.target.value));
   for (const id of ['buildTrackName', 'buildAuthor', 'buildEnv']) for (const ev of ['input', 'change']) $(id).addEventListener(ev, () => scheduleCode('build', 400));
   const canvas = $('buildCanvas');

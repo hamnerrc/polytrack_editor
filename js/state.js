@@ -41,7 +41,7 @@ const CARDINALS = [
 
 const state = {
   mode: 'kml',
-  build: { pieces: [], layout: null, error: null, extras: [], extraParts: [], view: null },   // track builder
+  build: { pieces: [], layout: null, error: null, extras: [], extraParts: [], scenery: [], view: null },   // track builder
   pixelSource: null, // downsampled upload: { w, h, data: RGBA }
   pixels: null,      // colour-matched image: { w, h, cells, env, palette, used }
   code: '',       // last generated track code

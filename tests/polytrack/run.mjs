@@ -543,6 +543,12 @@ const scenarios = [
   modelScenario('3D model: textured GLB box, front half teal and half red from the spawn', { size: 12, textured: true }),
   modelScenario('3D model: colour STL box from Blocks only', { size: 12, colourStyle: 'viscam', shapes: 'blocks' }),
   modelScenario('3D model: sphere from all shapes, one colour', { size: 10, sphere: true, colour: 33 }),
+  sceneryScenario('nature, Summer', 'grandprix', { buildScenery: 'nature', buildEnv: '0', buildSceneryDensity: 50 }),
+  sceneryScenario('nature, Winter, open platform', 'S4 R2 U1 S3 L1 S3 ZL S2 D1 L3 C S4', { buildScenery: 'nature', buildEnv: '1', buildSceneryDensity: 60, buildStyle: 'plane', buildWidth: 2 }),
+  sceneryScenario('nature, Desert', 'switchbacks', { buildScenery: 'nature', buildEnv: '2', buildSceneryDensity: 60 }),
+  sceneryScenario('city', 'S8 R3 S6 L2 U1 S6 D1 R2 S10', { buildScenery: 'city', buildEnv: '0', buildSceneryDensity: 60, buildScenerySpread: 8 }),
+  editorScenario('map preview, painting and model on a hilly road', { recipe: 'S3 C U1 S2 D1 S2 U2 C S2 ZL S2 ZR D2 C S3' }, { preview: true, painting: true, model: true }),
+  editorScenario('painting for a start facing east (KML)', { kind: 'kml', path: [[0, 0], [400, 0]] }, { painting: true }),
 ];
 
 /**
@@ -709,6 +715,8 @@ function sceneryScenario(name, recipe, fields) {
     fields,
     expect: { 'byName.Block': v => v > 50 },
     extra: {
+      // (scenery stands apart from the road: exactly its blocks may be unconnected, every track part must be)
+      looseParts() { return this.ts.scenery; },
       async inGame(game, a) {
         const fails = [], ts = this.ts;
         const r = await game.evaluate((code, ids) => {
@@ -722,11 +730,11 @@ function sceneryScenario(name, recipe, fields) {
           let close = 0, nearest = Infinity;
           for (const [x, z] of cols) for (let dx = -8; dx <= 8; dx++) for (let dz = -8; dz <= 8; dz++)
             if (track.has((x + dx) * 65536 + z + dz)) { const d = Math.max(Math.abs(dx), Math.abs(dz)); if (d < nearest) nearest = d; if (d <= 6) close++; }
-          return { n, close, nearest };
+          return { n, close, nearest: nearest === Infinity ? 99 : nearest };
         }, this.code, SCENERY_IDS);
         if (r.n !== ts.scenery) fails.push(`the builder made ${ts.scenery} scenery blocks, the game decoded ${r.n}`);
         if (r.close) fails.push(`${r.close} scenery tiles are within 6 units of the track`);
-        return { info: `${ts.sceneryInfo} Nearest to the track: ${r.nearest === Infinity ? 'more than 8' : r.nearest} units`, fails };
+        return { info: `${ts.sceneryInfo} Nearest to the track: ${r.nearest > 8 ? 'more than 8' : r.nearest} units`, fails };
       },
     },
   });
@@ -985,7 +993,7 @@ for (const sc of scenarios.filter(s => s.name.toLowerCase().includes(filter))) {
       if (!sc.skipReach) {
         if (!a.finishes) fails.push('no finish part');
         if (a.unreachableKey) fails.push(`${a.unreachableKey} checkpoint/finish parts are not connected to the start by road`);
-        else if (a.unreachable) fails.push(`${a.unreachable} parts are not connected to the start`);
+        else if (a.unreachable && a.unreachable !== sc.looseParts?.()) fails.push(`${a.unreachable} parts are not connected to the start${sc.looseParts ? ` (${sc.looseParts()} of them scenery)` : ''}`);
       }
       fails.push(...(sc.check?.(a) || []));
 

@@ -11,6 +11,7 @@
   initPixel();
   initModel();
   initTests();
+  initEdit();
   initSiteStatus();
   switchMode('kml');
 

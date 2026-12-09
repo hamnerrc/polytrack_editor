@@ -342,12 +342,10 @@ collision shapes; the grid is already 5 m (a Block is 4 x 1 x 4 units), Blocks o
       100 → 65). Both re-run: pass. Tab screenshot checked (wide and narrow). Pushed.
 
 #### 12. Track editor
-Files (new, NOT yet in index.html while the full run uses the page): js/decoder.js (PolyTrack1 + the
+Files: js/decoder.js (PolyTrack1 + the
 game's PolyTrack2 codes), js/track-editor.js (EDIT state, items, map, thumbnail prediction, painting
 placement), js/track-view.js (WebGL 3D + "from the start" camera), js/track-shapes.js (every part's hitbox,
-lazy-loaded, made by tests/polytrack/dump-track-shapes.mjs). Page + encoder patch staged in the scratchpad
-(apply-edit.py: tab, sidebar, view, CSS, ui.js / main.js hooks, encoder keeps start orders); a copy of the
-site with it applied passes `node edit-unit.mjs` and the UI probe (map / 3D / start views, no JS errors).
+lazy-loaded, made by tests/polytrack/dump-track-shapes.mjs); the encoder now writes start orders.
 - [x] Load a code (paste or a test track); map: drag items, pan, zoom, double-click fits, Delete / R /
       arrows; 3D view (orbit, right-drag pans) and the car's view from the start.
 - [x] Items: map-preview sky art (preview planner, 24 units over the track, checkpoint colour only with a
@@ -362,7 +360,11 @@ site with it applied passes `node edit-unit.mjs` and the UI probe (map / 3D / st
       facing east + painting): decode counts, checkpoint orders kept, no added part on the track's tiles
       (game footprints), footprints of all parts × 24 turns = the game's, the game's PolyTrack2 export
       reads back, thumbnail = prediction, painting in view from the spawn in its colours, bot finishes.
-- [ ] Apply the patch, run `node edit-unit.mjs` and `node run.mjs "track editor"`, README, push.
+- [x] `node edit-ui.mjs` (no game, 15 checks): items clear of the track, scenery clear of everything, painting
+      inside the car's view, predicted preview = the code's parts, dragging, 3D, damaged code, Builder scenery.
+      Found + fixed: the map's car was half a unit off (the car stands on the start's grid point).
+- [x] Applied; edit-unit, edit-ui and `node run.mjs "track editor"` (2/2) pass; both tracks are now in the
+      Test Tracks list. Pushed 2026-12-09.
 
 #### 13. Scenery generator (first try) for the Track Builder's random tracks
 - [x] js/scenery.js `makeScenery(cols, ground, opts)`: from the track's columns only (Builder and Editor):
@@ -374,8 +376,12 @@ site with it applied passes `node edit-unit.mjs` and the UI probe (map / 3D / st
       ground, valid colours, seeded, density works.
 - [x] Builder UI staged in apply-scenery.py (section 5 "Scenery": style, density, spread, seed, New; map in
       the blocks' colours); editor item "Scenery around the track" keeps clear of the painting's line of sight.
-- [ ] Apply, `node run.mjs "scenery"` (4 scenarios: decode count, distance by the game's footprints,
-      bot finishes), README, push.
+- [x] Applied; `node run.mjs "scenery"` 4/4 (decode count, nearest scenery 7+ units by the game's footprints,
+      bot finishes; exactly the scenery blocks may be unconnected to the road). Scenery shows in the game's
+      map preview like every part (no way around it; both tabs say so), so in the editor it keeps out of the
+      whole square under a sky picture. Pushed 2026-12-09. The replay line (96 KB) installs all 27 tracks.
+- [ ] Later (with the user): better shapes (rounder trees, rivers / lakes from Planes?), roads in the city
+      that join the track, scenery on the Pixel Art / 3D Model tabs.
 
 #### 14. Extensive testing of every part and file type
 - [ ] Every mode, every file type (images, KML, STL ascii/binary, 3MF, GLB, glTF, OBJ+MTL, PLY, zip,

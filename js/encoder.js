@@ -57,8 +57,8 @@ const START_IDS = new Set([5, 91, 92, 93]);        // followed by a 32-bit start
  */
 function buildBinary(lines, environment = 0, sun = 0) {
   const each = (l, fn) => {
-    if (l.packed) { const q = l.packed; for (let i = 0; i < q.length; i += 3) fn(q[i], q[i + 1], q[i + 2], l.cpIndex ?? 0); }
-    else for (const p of l.points) fn(p.x, p.y, p.z, p.cpIndex ?? l.cpIndex ?? 0);
+    if (l.packed) { const q = l.packed; for (let i = 0; i < q.length; i += 3) fn(q[i], q[i + 1], q[i + 2], l.cpIndex ?? 0, l.startIndex ?? 0); }
+    else for (const p of l.points) fn(p.x, p.y, p.z, p.cpIndex ?? l.cpIndex ?? 0, p.startIndex ?? l.startIndex ?? 0);
   };
   const size = l => l.packed ? l.packed.length / 3 : l.points.length;
   let mnX = Infinity, mnY = Infinity, mnZ = Infinity, count = 0;
@@ -83,12 +83,12 @@ function buildBinary(lines, environment = 0, sun = 0) {
   let mxX = 0, mxY = 0, mxZ = 0, dupes = 0;
   for (const [id, ls] of byId) {
     const cap = ls.reduce((n, l) => n + size(l), 0);
-    const g = { n: 0, x: new Int32Array(cap), y: new Int32Array(cap), z: new Int32Array(cap), rot: new Uint8Array(cap), axis: new Uint8Array(cap), color: new Uint8Array(cap), cp: new Uint32Array(cap) };
+    const g = { n: 0, x: new Int32Array(cap), y: new Int32Array(cap), z: new Int32Array(cap), rot: new Uint8Array(cap), axis: new Uint8Array(cap), color: new Uint8Array(cap), cp: new Uint32Array(cap), st: START_IDS.has(id) ? new Uint32Array(cap) : null };
     const check = !ls.every(l => l.unique);
     const seen = check ? new Set() : null;
     for (const l of ls) {
       const rot = l.rot || 0, axis = l.axis || 0, color = l.color || 0;
-      each(l, (px, py, pz, cp) => {
+      each(l, (px, py, pz, cp, st) => {
         const x = Math.round(px + sx), y = Math.round(py + sy), z = Math.round(pz + sz);
         if (check) {
           const key = x < 131072 && z < 131072 && y < 21845 ? ((x * 131072 + z) * 524288 + y * 24 + rot * 6 + axis) : `${x},${y},${z},${rot},${axis}`;
@@ -97,6 +97,7 @@ function buildBinary(lines, environment = 0, sun = 0) {
         }
         const i = g.n++;
         g.x[i] = x; g.y[i] = y; g.z[i] = z; g.rot[i] = rot; g.axis[i] = axis; g.color[i] = color; g.cp[i] = cp;
+        if (g.st) g.st[i] = st;
         if (x > mxX) mxX = x; if (y > mxY) mxY = y; if (z > mxZ) mxZ = z;
       });
     }
@@ -124,7 +125,7 @@ function buildBinary(lines, environment = 0, sun = 0) {
       put(g.x[i], xB); put(g.y[i], yB); put(g.z[i], zB);
       bin[o++] = g.rot[i]; bin[o++] = g.axis[i]; bin[o++] = g.color[i];
       if (cpId) put(g.cp[i], 2);   // 16-bit checkpoint order
-      if (startId) o += 4;         // 32-bit start order (0)
+      if (startId) put(g.st[i], 4);   // 32-bit start order (several starts: where each player spawns)
     }
   }
   dbg(`Binary: ${bin.length} bytes - IDs: ${ids.map(id => `${id}×${groups.get(id).n}`).join(', ')}` +

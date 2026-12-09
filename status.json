@@ -1,6 +1,6 @@
 {
- "updated": "2026-12-09T10:46:53Z",
- "eta": "2026-12-09T11:09:40Z",
+ "updated": "2026-12-09T10:51:43Z",
+ "eta": "2026-12-09T13:21:43Z",
  "state": "working",
- "message": "Just shipped: the Track Editor and scenery. Working on now: testing every file type and big tracks; better messages for damaged files."
+ "message": "Just shipped: plain messages for damaged files, KMZ and GPS tracks, a fast 3D view in the Track Editor. Working on now: the full test run in the real game."
 }

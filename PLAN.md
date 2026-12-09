@@ -271,6 +271,57 @@ block colours reproduce badly, tell the user it won't look as good; still let th
   warn when e.g. > 25 % of the filled pixels are off by more than a threshold, naming the colours
   (swatches) that are hard to make.
 
+### 10-14. Round of 2026-12-08 (user's list; decisions asked and answered the same day)
+User: "do extensive testing of all parts of the website, making sure that all file types work"; "make sure
+that the user can load the test tracks that the bot tried out, so that they can watch the replay. The bot
+should have tried to finish all of the test tracks"; "blocks can be rotated on all three axes, ... block mode
+... only using all rotations for that block, and for all blocks it will pick any rotation of any block";
+"for using the full block set, it currently leaves extensive holes in the models. make sure to test the final
+layouts so that they are essentially topologically identical to the input file"; "block placement can be on
+the quarter-block granularity ... additionally, you can use block mixing"; "add a track editor that allows the
+user to input a track code, and add pixel art to it, whether that is a thumbnail up in the sky (not
+interfering at all with the track), a painting that is as viewable as possible from the start, or placing a
+model somewhere in the track ... visualized on the website, with controls just like a map editor";
+"add as good as possible of a scenery generator which would go with the track generator ... first try".
+Decisions (user, 2026-12-08):
+- Replays: **paste into the game** - the site lists each test track (code + bot time) and one line to paste
+  in the game's console (F12) that saves the bot's run as the local record on that track; the game's own
+  ghost / replay shows it. (Game 0.6.3 keeps records in localStorage `polytrack_v5_prod_record_<...>`.)
+- Block mixing = **overlapping parts, allowed anywhere** (models, editor art, scenery). Track codes accept
+  overlaps; the game's editor refuses them.
+- Track editor "thumbnail up in the sky" = **map-preview art**: shows in the track page's overhead
+  thumbnail (height ignored), built high above the track so it never touches the road.
+Assumptions told to the user: order 10 → 11 → 12 → 13, testing throughout + full sweep (14) at the end;
+"test tracks" = every drivable test scenario (builder + KML); the editor's 3D view draws parts as their
+collision shapes; the grid is already 5 m (a Block is 4 x 1 x 4 units), Blocks only moves to 5 m steps.
+
+#### 10. 3D models: no holes, all rotations, 5 m steps, overlaps
+- [ ] Topology test (fit-unit + stress): voxelise the placed parts' hitboxes, flood-fill from outside;
+      must match the model's voxels (same components, same openings, no gaps through the shell).
+- [ ] Fix the holes in All shapes.
+- [ ] Blocks only: Block 29 in all its orientations (flat 4x1x4, on edge 4x4x1 / 1x4x4), 5 m steps.
+- [ ] All shapes: any orientation of any part (check the 24 turns are all used), overlaps allowed.
+- [ ] Real game check (`node run.mjs "3d model"`), stress model, push.
+
+#### 11. Test tracks with the bot's replays
+- [ ] Bot drives every drivable test track; save track code + key recording + time.
+- [ ] Work out the game's record format (key, recording encoding) and a paste-in line; verify in the game
+      that the ghost / replay plays and finishes.
+- [ ] Site: "Test tracks" list (picture, code, time, copy paste-in line). Push.
+
+#### 12. Track editor
+- [ ] Load a track code (decoder in encoder.js), 3D view of the parts (collision shapes), map-editor
+      controls (orbit / pan / zoom, drag to move, rotate, height).
+- [ ] Add: map-preview sky art, upright painting facing the start, a 3D model anywhere; export the code.
+- [ ] Tests (game decode, preview pixels, painting visible from spawn), push.
+
+#### 13. Scenery generator (first try) for the Track Builder's random tracks
+- [ ] Scenery around generated tracks, never touching the drivable road; bot still finishes. Push.
+
+#### 14. Extensive testing of every part and file type
+- [ ] Every mode, every file type (images, KML, STL ascii/binary, 3MF, GLB, glTF, OBJ+MTL, PLY, zip,
+      folders), damaged files; full `npm test` + stress. Fix findings, push.
+
 ## Notes
 - Test browsers block the game's server (`GAME_SERVERS` in lib.mjs: vps.kodub.com), so no test or bot
   run can submit times to the public leaderboards.

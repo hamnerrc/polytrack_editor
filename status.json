@@ -1,6 +1,6 @@
 {
- "updated": "2026-12-09T06:45:39Z",
- "eta": "2026-12-09T09:15:10Z",
+ "updated": "2026-12-09T06:49:19Z",
+ "eta": "2026-12-09T07:49:18Z",
  "state": "working",
- "message": "Working on now: 3D models without holes, blocks turned on every axis, 5 m placement and overlapping parts. Next: test tracks with the bot's replays, a track editor, a scenery generator."
+ "message": "Working on now: 3D models without holes (done, testing) and the test tracks with the bot's replays - running the full real-game test suite before pushing."
 }

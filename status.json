@@ -1,6 +1,6 @@
 {
- "updated": "2026-12-09T07:25:47Z",
- "eta": "2026-12-09T07:49:18Z",
+ "updated": "2026-12-09T07:31:36Z",
+ "eta": "2026-12-09T08:06:36Z",
  "state": "working",
- "message": "Working on now: 3D models without holes (done, testing) and the test tracks with the bot's replays - running the full real-game test suite before pushing."
+ "message": "Next: 3D models without holes and the Test Tracks tab with the bot's replays. Then the Track Editor and scenery."
 }

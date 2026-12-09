@@ -1,6 +1,6 @@
 {
- "updated": "2026-12-05T09:42:32Z",
- "eta": null,
- "state": "idle",
- "message": "Just shipped: 3D models built from slopes, curves and wedges (not only blocks), and text boxes instead of sliders. All caught up."
+ "updated": "2026-12-09T05:15:10Z",
+ "eta": "2026-12-09T09:15:10Z",
+ "state": "working",
+ "message": "Working on now: 3D models without holes, blocks turned on every axis, 5 m placement and overlapping parts. Next: test tracks with the bot's replays, a track editor, a scenery generator."
 }

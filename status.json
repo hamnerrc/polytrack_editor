@@ -1,6 +1,6 @@
 {
- "updated": "2026-12-09T11:57:09Z",
- "eta": "2026-12-09T13:21:43Z",
- "state": "working",
- "message": "Just shipped: plain messages for damaged files, KMZ and GPS tracks, a fast 3D view in the Track Editor. Working on now: the full test run in the real game."
+ "updated": "2026-12-09T12:03:38Z",
+ "eta": null,
+ "state": "idle",
+ "message": "All caught up. Latest: every file type tested, the Track Editor and scenery generator are live, and all 27 test tracks have the bot's finished run to watch."
 }

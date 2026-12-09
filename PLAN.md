@@ -401,6 +401,11 @@ lazy-loaded, made by tests/polytrack/dump-track-shapes.mjs); the encoder now wri
       (test race). Not a bug: an idle page with a model stays healthy (12 min probe).
 - [x] Re-run: stress edit,tests 0 issues (slowest change 1.2 s, was 11 s); run.mjs kml 8/8, "track editor" 2/2,
       pixel in-game 1/1. Pushed 2026-12-09.
+- [x] Full `npm test` 2026-12-09: all unit checks, edit-ui, files-sweep 43/43, run.mjs 44/45. The miss:
+      "builder scenery: nature, Desert" (same plan as before) hit barriers in the real game because the
+      game lagged (key presses up to 231 ms late at p90, was 18 ms); re-run alone it finished (1 respawn).
+      Test Tracks: all 27 finished with the bot's run; the replay line (96 KB) installs all 27.
+      Known weak spot: the real-game drive is sensitive to the game's frame rate on big tracks.
 
 ## Notes
 - Test browsers block the game's server (`GAME_SERVERS` in lib.mjs: vps.kodub.com), so no test or bot

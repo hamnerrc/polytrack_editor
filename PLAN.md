@@ -407,6 +407,19 @@ lazy-loaded, made by tests/polytrack/dump-track-shapes.mjs); the encoder now wri
       Test Tracks: all 27 finished with the bot's run; the replay line (96 KB) installs all 27.
       Known weak spot: the real-game drive is sensitive to the game's frame rate on big tracks.
 
+### 15. "All shapes" hardly uses the other shapes (user, 2026-12-09: "is that really optimal?")
+- [x] Measured (size 30): every model came out as Blocks + the 3 BlockBridge beams (4-7 types); a sphere got 4
+      slopes in 11,813 parts. Cause: the Block base covers every unit cell the surface passes through, then
+      the others may only fill notches - a slope can never replace a step. Closeness (mean distance of the
+      parts' solid from the model's surface, at 1.25 m): All shapes only ~5 % better than Blocks only.
+- [ ] New fitter (prototype: inner base off, all 30 shapes compete for the surface layer, sealing = every
+      cell of the layer under the surface filled whole by ONE part (sums of partial parts left 1.25 m
+      cracks), a bonus in the greedy for sealing, thin detection through edges/corners (a tilted box had 62
+      false "thin" cells), a topology repair pass (filled solids; take out the part making a handle, cover a
+      gap, re-seal, repeat)). Size 20: ~25 types; tilted box 0.80 m vs 1.17 m at the same part count, sphere
+      0.89 vs 1.11 m. Still to do: the cone's ground rim (slivers next to the ground make a tunnel), the
+      sword (thin blade), all models same shape, speed, then into js/model-fit.js + topo/fit-unit + game.
+
 ## Notes
 - Test browsers block the game's server (`GAME_SERVERS` in lib.mjs: vps.kodub.com), so no test or bot
   run can submit times to the public leaderboards.

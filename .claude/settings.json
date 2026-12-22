@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./js/track-shapes.js)",
+      "Read(./js/part-shapes.js)",
+      "Read(./js/test-tracks-data.js)"
+    ]
+  }
+}

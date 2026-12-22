@@ -2,12 +2,16 @@
 // ══════════════════════════════════════════════════
 // "NEXT SITE UPDATE" INDICATOR (top right)
 // ══════════════════════════════════════════════════
-// status.json (next to index.html) is re-published about every 10 minutes while work on the site is
-// going on: { updated, eta, message, state: "working" | "idle" } (times in ISO 8601).
+// status.json lives on its own branch (site-status), so its updates don't fill main's history or redeploy
+// the site. It is re-published about every 10 minutes while work on the site is going on:
+// { updated, eta, message, state: "working" | "idle" } (times in ISO 8601).
 // The page re-reads it every minute (bypassing caches), so the estimate stays current for anyone
 // who keeps the page open, and counts down in between.
 
-const SITE_STATUS_URL = 'status.json';
+const SITE_STATUS_URLS = [
+  'https://raw.githubusercontent.com/hamnerrc/polytrack_editor/site-status/status.json',
+  'status.json',   // the copy next to index.html, if GitHub can't be reached
+];
 let siteStatus = null;
 
 function minutesText(min) {
@@ -35,10 +39,12 @@ function renderSiteStatus() {
 }
 
 async function fetchSiteStatus() {
-  try {
-    const r = await fetch(`${SITE_STATUS_URL}?t=${Date.now()}`, { cache: 'no-store' });
-    if (r.ok) siteStatus = await r.json();
-  } catch (e) { /* offline or opened from disk without status.json: keep the last one */ }
+  for (const url of SITE_STATUS_URLS) {
+    try {
+      const r = await fetch(`${url}?t=${Date.now()}`, { cache: 'no-store' });
+      if (r.ok) { siteStatus = await r.json(); break; }
+    } catch (e) { /* offline or opened from disk: try the next one, else keep the last one */ }
+  }
   renderSiteStatus();
 }
 
